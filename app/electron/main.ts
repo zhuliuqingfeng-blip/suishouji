@@ -5,10 +5,11 @@ import fsp from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Store } from './store.js';
+import { attachmentFilename, prepareAttachmentForOpen, saveAttachmentCopy } from './attachment-files.js';
 import { createBackup, validateBackup, applyRestore, recoverInterruptedRestore, exportHtml } from './archive.js';
 import {buildDaysFile,serializeDaysFile,writeDaysFile,parseDaysFile,planDayImport,dayImportConflict,isLiveDataPath,MAX_DAYS_FILE_BYTES} from './important-days-transfer.js';
 import type {DayFileRecord} from './important-days-transfer.js';
-import type { ClipboardRevision, Filter, MenuPosition, NoteInput, TextMenuAction, TextMenuOptions, ImportantDayInput, DayExportResult, DayImportPreview, DayImportResult } from './shared.js';
+import type { AttachmentMenuAction, ClipboardRevision, Filter, MenuPosition, NoteInput, TextMenuAction, TextMenuOptions, ImportantDayInput, DayExportResult, DayImportPreview, DayImportResult } from './shared.js';
 import { windowsClipboardRevision, writeWindowsClipboardImage } from './windows-image-clipboard.js';
 import { fitWindow,readWindowState,writeWindowState } from './window-state.js';
 import {storageLocation} from './storage-location.js';
@@ -130,12 +131,51 @@ const methods: Record<string, (...args: any[]) => unknown> = {
   importPaths: (noteId: string, files: string[]) => store.addFiles(noteId, files),
   pasteImage: (noteId: string, bytes: Uint8Array, mime: string) => store.addImage(noteId, bytes, mime),
   openAttachment: async (id: string) => {
-    const a = store.attachment(id); const file = store.assetPath(a);
-    if (!fs.existsSync(file)) throw new Error('附件文件已丢失，可尝试从备份恢复');
-    if (/\.(exe|com|bat|cmd|ps1|vbs|js|msi|scr|lnk)$/i.test(a.name)) {
-      const answer = await dialog.showMessageBox(win!, { type: 'question', message: `打开可执行附件“${a.name}”？`, buttons: ['取消', '打开'], defaultId: 0, cancelId: 0 }); if (answer.response !== 1) return;
+    const attachment = store.attachment(id), source = store.assetPath(attachment);
+    if (!fs.existsSync(source)) throw new Error('附件文件已丢失，可尝试从备份恢复');
+    const name = attachment.kind === 'file' ? attachmentFilename(attachment) : attachment.name;
+    const executable = /\.(exe|com|bat|cmd|ps1|vbs|js|msi|scr|lnk|url|hta|reg|jse|vbe|wsf|wsh|pif|cpl|msp|appref-ms)$/i;
+    if (executable.test(name) || executable.test(source)) {
+      const answer = await dialog.showMessageBox(win!, { type: 'question', message: `打开可执行附件“${name}”？`, buttons: ['取消', '打开'], defaultId: 0, cancelId: 0 });
+      if (answer.response !== 1) return;
     }
-    const error = await shell.openPath(file); if (error) throw new Error(`无法打开附件：${error}`);
+    let file = source;
+    if (attachment.kind === 'file') {
+      try { file = await prepareAttachmentForOpen(source, name, app.getPath('temp')); }
+      catch { throw new Error('无法准备附件副本，请检查临时文件夹是否可写后重试'); }
+    }
+    try {
+      const error = await shell.openPath(file);
+      if (error) throw new Error(error);
+    } catch (error) {
+      if (file === source) throw new Error(`无法打开附件：${error instanceof Error ? error.message : String(error)}`);
+      await fsp.rm(file, { force: true }).catch(() => undefined);
+      await fsp.rmdir(path.dirname(file)).catch(() => undefined);
+      throw new Error(`无法打开“${name}”，请检查 Windows 是否已设置能打开此类文件的默认应用`);
+    }
+  },
+  showAttachmentMenu: (position: MenuPosition) => popupMenu<AttachmentMenuAction>(position, choose => [
+    { label: '打开', click: () => choose('open') },
+    { label: '另存为', click: () => choose('saveAs') },
+  ]),
+  saveAttachmentAs: async (id: string) => {
+    const attachment = store.attachment(id);
+    if (attachment.kind !== 'file') throw new Error('此操作仅用于普通文件附件');
+    const source = store.assetPath(attachment);
+    if (!fs.existsSync(source)) throw new Error('附件文件已丢失，可尝试从备份恢复');
+    const name = attachmentFilename(attachment);
+    const picked = await dialog.showSaveDialog(win!, { title: '附件另存为', defaultPath: name, buttonLabel: '保存副本' });
+    if (picked.canceled || !picked.filePath) return null;
+    const destination = path.extname(picked.filePath) ? picked.filePath : picked.filePath + path.extname(name);
+    try { return await saveAttachmentCopy(source, destination, dataDir); }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EACCES' || code === 'EPERM') throw new Error('无法在所选位置保存附件，请选择可写入的文件夹');
+      if (code === 'ENOSPC') throw new Error('所选位置空间不足，请换一个位置后重试');
+      if (code === 'ENOENT') throw new Error('附件或所选文件夹已不存在，请刷新后重试');
+      if (code) throw new Error('无法保存附件，请检查所选位置后重试');
+      throw error;
+    }
   },
   openLink: async (url: string) => { if (!/^https?:\/\//i.test(url)) throw new Error('只支持打开 http 或 https 网页链接'); await shell.openExternal(url); },
   backup: async () => {

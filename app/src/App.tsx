@@ -7,6 +7,7 @@ import Image from '@tiptap/extension-image';
 import Placeholder from '@tiptap/extension-placeholder';
 import { Plus, Search, FolderOpen, Trash2, Pin, Settings2, ChevronDown, MoreHorizontal, ArrowUpRight, ArrowLeft, ArrowRight, SlidersHorizontal, PanelLeft, PanelTopClose, PanelTopOpen, Paperclip, ImagePlus, Bold, Italic, Heading2, List, ListOrdered, Link, Undo2, Redo2, X, Check, CircleAlert, RotateCcw, Download, Upload, FileText, ArchiveRestore, HardDrive, LoaderCircle, BookOpen, Maximize2, Focus, CheckSquare, ClipboardType, Copy } from 'lucide-react';
 import appMark from '../assets/icon.svg';
+import { attachmentDisplayName } from '../electron/attachment-name';
 import type { AppInfo, Attachment, Filter, MenuPosition, Note, NoteDetail, NoteSummary, Overview, RichNode,SortOrder,TextMenuAction,DayExportResult,DayImportPreview } from '../electron/shared';
 import {usePanels,Splitter,LibraryHeightSplitter,LIBRARY_HEADER,rangeSelection} from './layout';
 import {insertPlainText,notePlainText,plainText} from './plain-text';
@@ -107,6 +108,16 @@ export default function App() {
   const listPending=listFilterKey!==filterKey(filterRef.current);
   const notify = (message: string, error = false) => setToast({ message, error });
   const report = (e: unknown) => notify(e instanceof Error ? e.message : String(e), true);
+  async function showAttachmentMenu(attachment: Attachment, position: MenuPosition) {
+    try {
+      const action = await api.showAttachmentMenu(position);
+      if (action === 'open') await api.openAttachment(attachment.id);
+      if (action === 'saveAs') {
+        const saved = await api.saveAttachmentAs(attachment.id);
+        if (saved) notify(saved.renamed ? `已保留同名文件，副本保存为 ${saved.name}` : `已保存 ${saved.name}`);
+      }
+    } catch (error) { report(error); }
+  }
   function clearSelection(){setSelecting(false);setChecked(new Set());anchor.current=null;}
   function toggleSelection(id:string,range=false){if(listPending)return;setSelecting(true);setChecked(previous=>rangeSelection(list.map(n=>n.id),previous,id,anchor.current,range));if(!range||!anchor.current)anchor.current=id;}
   function openContext(event:React.MouseEvent,id:string){event.preventDefault();event.stopPropagation();if(blocked||listPending)return;const ids=selecting&&checked.has(id)?[...checked]:[id];if(selecting&&!checked.has(id))setChecked(new Set([id]));setContext({x:Math.min(event.clientX,window.innerWidth-230),y:Math.min(event.clientY,window.innerHeight-240),ids});}
@@ -579,7 +590,29 @@ export default function App() {
               {editor?.isActive('image')&&!readOnly&&<div className="image-controls"><span>图片宽度</span>{[280,560,800].map(w=><button key={w} onClick={()=>editor.chain().focus().updateAttributes('image',{width:w}).run()}>{w===280?'小':w===560?'中':'大'}</button>)}<span>Ctrl+C 复制 · 双击放大</span></div>}
             </header>
             <EditorContent editor={editor}/>
-            <section className="attachments-section"><div className="section-label"><h2>随附文件 <span>{files.length||''}</span></h2>{!readOnly&&<button onClick={()=>void pickFiles()}><Plus size={14}/>添加附件</button>}</div>{files.length?<div className="attachment-grid">{files.map(a=><button className="attachment-card" key={a.id} title={`打开 ${a.name}`} onClick={()=>void api.openAttachment(a.id).catch(report)}><FileText size={22}/><span><strong>{a.name}</strong><small>{sizeFor(a.size)} · 已保存副本</small></span><ArrowUpRight size={16}/></button>)}</div>:<p className="attachment-hint">拖入文件或点击添加，副本会随这条记录一起保存。</p>}</section>
+            <section className="attachments-section">
+              <div className="section-label"><h2>随附文件 <span>{files.length||''}</span></h2>{!readOnly&&<button onClick={()=>void pickFiles()}><Plus size={14}/>添加附件</button>}</div>
+              {files.length ? <div className="attachment-grid">{files.map(attachment => {
+                const name = attachmentDisplayName(attachment);
+                const extension = /[^.]\.([^.]+)$/.exec(name)?.[1].toUpperCase();
+                return <div className="attachment-row" key={attachment.id}>
+                  <button className="attachment-card" aria-label={`打开附件 ${name}`} title={`打开 ${name}`} onClick={() => void api.openAttachment(attachment.id).catch(report)}
+                    onContextMenu={event => {
+                      event.preventDefault();
+                      const bounds = event.currentTarget.getBoundingClientRect();
+                      const position = event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : { x: bounds.left, y: bounds.bottom };
+                      void showAttachmentMenu(attachment, position);
+                    }}>
+                    <FileText size={22}/><span><strong>{name}</strong><small>{extension ?? '文件'} · {sizeFor(attachment.size)}</small></span><ArrowUpRight size={16}/>
+                  </button>
+                  <button type="button" className="icon-button attachment-actions" aria-haspopup="menu" aria-label={`附件操作 ${name}`} title="附件操作"
+                    onClick={event => {
+                      const bounds = event.currentTarget.getBoundingClientRect();
+                      void showAttachmentMenu(attachment, { x: bounds.left, y: bounds.bottom });
+                    }}><MoreHorizontal size={17}/></button>
+                </div>;
+              })}</div> : <p className="attachment-hint">拖入文件或点击添加，副本会随这条记录一起保存。</p>}
+            </section>
             <div className="page-end"><span>—</span><small>{note.plainText.replace(/\s/g,'').length} 字</small></div>
           </article><aside className="page-details" aria-label="记录信息"><span className="section-overline">关于这条记录</span><dl><div><dt>创建于</dt><dd>{fullDate(note.createdAt)}</dd></div><div><dt>最近修改</dt><dd>{fullDate(note.updatedAt)}</dd></div><div><dt>内容</dt><dd>{note.plainText.replace(/\s/g,'').length} 字 · {detail?.attachments.length??0} 个图片及文件</dd></div></dl><div className="local-note"><HardDrive size={15}/><p>保存在本地<br/><span>记录仅属于你</span></p></div></aside></div></div>
         </>:<div className="document-empty"><span className="section-overline">书写页</span><h2>准备记点什么？</h2><p>从手记库选择一条记录，或新建一页。</p><button onClick={()=>void newNote()} disabled={blocked}>新建记录 <ArrowRight size={16}/></button></div>}
