@@ -7,7 +7,7 @@ import Image from '@tiptap/extension-image';
 import Placeholder from '@tiptap/extension-placeholder';
 import { Plus, Search, FolderOpen, Trash2, Pin, Settings2, ChevronDown, MoreHorizontal, ArrowUpRight, ArrowLeft, ArrowRight, SlidersHorizontal, PanelLeft, PanelTopClose, PanelTopOpen, Paperclip, ImagePlus, Bold, Italic, Heading2, List, ListOrdered, Link, Undo2, Redo2, X, Check, CircleAlert, RotateCcw, Download, Upload, FileText, ArchiveRestore, HardDrive, LoaderCircle, BookOpen, Maximize2, Focus, CheckSquare, ClipboardType, Copy } from 'lucide-react';
 import appMark from '../assets/icon.svg';
-import { attachmentDisplayName } from '../electron/attachment-name';
+import { attachmentDisplayName, attachmentExtension } from '../electron/attachment-name';
 import type { AppInfo, Attachment, Filter, MenuPosition, Note, NoteDetail, NoteSummary, Overview, RichNode,SortOrder,TextMenuAction,DayExportResult,DayImportPreview } from '../electron/shared';
 import {usePanels,Splitter,LibraryHeightSplitter,LIBRARY_HEADER,rangeSelection} from './layout';
 import {insertPlainText,notePlainText,plainText} from './plain-text';
@@ -594,7 +594,7 @@ export default function App() {
               <div className="section-label"><h2>随附文件 <span>{files.length||''}</span></h2>{!readOnly&&<button onClick={()=>void pickFiles()}><Plus size={14}/>添加附件</button>}</div>
               {files.length ? <div className="attachment-grid">{files.map(attachment => {
                 const name = attachmentDisplayName(attachment);
-                const extension = /[^.]\.([^.]+)$/.exec(name)?.[1].toUpperCase();
+                const extension = attachmentExtension(name).toUpperCase();
                 return <div className="attachment-row" key={attachment.id}>
                   <button className="attachment-card" aria-label={`打开附件 ${name}`} title={`打开 ${name}`} onClick={() => void api.openAttachment(attachment.id).catch(report)}
                     onContextMenu={event => {
@@ -603,7 +603,7 @@ export default function App() {
                       const position = event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : { x: bounds.left, y: bounds.bottom };
                       void showAttachmentMenu(attachment, position);
                     }}>
-                    <FileText size={22}/><span><strong>{name}</strong><small>{extension ?? '文件'} · {sizeFor(attachment.size)}</small></span><ArrowUpRight size={16}/>
+                    <FileText size={22}/><span><strong>{name}</strong><small>{extension || '文件'} · {sizeFor(attachment.size)}</small></span><ArrowUpRight size={16}/>
                   </button>
                   <button type="button" className="icon-button attachment-actions" aria-haspopup="menu" aria-label={`附件操作 ${name}`} title="附件操作"
                     onClick={event => {

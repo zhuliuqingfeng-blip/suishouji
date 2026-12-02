@@ -1,5 +1,10 @@
 import type { Attachment } from './shared.js';
 
+export function attachmentExtension(name: string) {
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? name.slice(dot + 1) : '';
+}
+
 export function attachmentDisplayName(attachment: Attachment): string {
   const storedName = attachment.relativePath.split('/').at(-1) ?? '';
   const extension = /\.[a-z0-9]{1,10}$/i.exec(storedName)?.[0] ?? '';

@@ -5,7 +5,7 @@ import fsp from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Store } from './store.js';
-import { attachmentFilename, prepareAttachmentForOpen, saveAttachmentCopy } from './attachment-files.js';
+import { attachmentFilename, prepareAttachmentForOpen, pruneOpenAttachmentCopies, saveAttachmentCopy } from './attachment-files.js';
 import { createBackup, validateBackup, applyRestore, recoverInterruptedRestore, exportHtml } from './archive.js';
 import {buildDaysFile,serializeDaysFile,writeDaysFile,parseDaysFile,planDayImport,dayImportConflict,isLiveDataPath,MAX_DAYS_FILE_BYTES} from './important-days-transfer.js';
 import type {DayFileRecord} from './important-days-transfer.js';
@@ -325,6 +325,9 @@ async function start() {
     if(state.maximized)win?.maximize();win?.show();
   });
   if (!app.isPackaged && process.env.VITE_DEV_SERVER_URL) await win.loadURL(process.env.VITE_DEV_SERVER_URL); else await win.loadFile(path.join(here, '../dist/index.html'));
+  const pruneAttachments = () => { void pruneOpenAttachmentCopies(app.getPath('temp')).catch(() => undefined); };
+  pruneAttachments();
+  setInterval(pruneAttachments, 24 * 60 * 60 * 1000).unref();
   // If the UI cannot start, provide a native exit path instead of trapping the window.
   win.webContents.on('render-process-gone', () => { mayClose = true; dialog.showErrorBox('界面异常', '界面意外关闭。已保存的数据仍在本地，请重新打开随手记。'); win?.close(); });
 }

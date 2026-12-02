@@ -6,6 +6,9 @@ import type { Attachment } from './shared.js';
 
 const invalidFilename = /[<>:"/\\|?*\u0000-\u001f]/;
 const reservedFilename = /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i;
+const openAttachmentCacheName = 'suishouji-open-attachments';
+const openAttachmentFolderPrefix = 'file-';
+const openAttachmentRetentionMs = 7 * 24 * 60 * 60 * 1000;
 
 export function attachmentFilename(attachment: Attachment): string {
   // Imported metadata may come from a platform with different filename rules.
@@ -15,7 +18,10 @@ export function attachmentFilename(attachment: Attachment): string {
 }
 
 export async function prepareAttachmentForOpen(source: string, name: string, tempRoot: string) {
-  const folder = await fs.mkdtemp(path.join(tempRoot, 'suishouji-file-'));
+  const cache = path.join(tempRoot, openAttachmentCacheName);
+  await fs.mkdir(cache, { recursive: true });
+  if (!(await fs.lstat(cache)).isDirectory()) throw new Error('临时附件位置无效');
+  const folder = await fs.mkdtemp(path.join(cache, openAttachmentFolderPrefix));
   const copy = path.join(folder, name);
   try {
     await fs.copyFile(source, copy, constants.COPYFILE_EXCL);
@@ -23,6 +29,30 @@ export async function prepareAttachmentForOpen(source: string, name: string, tem
   } catch (error) {
     await fs.rmdir(folder).catch(() => undefined);
     throw error;
+  }
+}
+
+export async function pruneOpenAttachmentCopies(tempRoot: string, now = Date.now()) {
+  const cache = path.join(tempRoot, openAttachmentCacheName);
+  const cacheInfo = await fs.lstat(cache).catch(() => undefined);
+  if (!cacheInfo?.isDirectory()) return;
+  const cutoff = now - openAttachmentRetentionMs;
+  const entries = await fs.readdir(cache, { withFileTypes: true });
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !entry.name.startsWith(openAttachmentFolderPrefix) ||
+        !/^[a-z0-9]{6,}$/i.test(entry.name.slice(openAttachmentFolderPrefix.length))) continue;
+    const folder = path.join(cache, entry.name);
+    try {
+      const folderInfo = await fs.lstat(folder);
+      if (!folderInfo.isDirectory() || Math.max(folderInfo.birthtimeMs, folderInfo.mtimeMs) > cutoff) continue;
+      const files = (await fs.readdir(folder)).map(name => path.join(folder, name));
+      const stats = await Promise.all(files.map(file => fs.lstat(file)));
+      if (stats.some(info => !info.isFile() || Math.max(info.mtimeMs, info.ctimeMs) > cutoff)) continue;
+      for (const file of files) await fs.unlink(file);
+      await fs.rmdir(folder);
+    } catch {
+      // Windows may lock an open copy. Leave it for the next cleanup.
+    }
   }
 }
 

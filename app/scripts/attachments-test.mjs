@@ -65,6 +65,8 @@ function officeEntries(part, type, xml) {
 }
 
 const pdf = 'FPGA调试记录.pdf';
+const dottedPdf = '报告..pdf';
+const hiddenFile = '.env';
 const word = '文档 （会议） [v1] & 校稿.docx';
 const excel = '数据 (第 2 版) ＋备份.XLSX';
 const legacyName = '普通旧附件 [保留].txt';
@@ -74,6 +76,8 @@ const zipName = '附件 (归档).zip';
 const image = '图片回归.png';
 const files = new Map([
   [pdf, pdfFixture()],
+  [dottedPdf, pdfFixture()],
+  [hiddenFile, Buffer.from('TEST_ATTACHMENT=synthetic\n')],
   [word, await zipFixture(officeEntries('word/document.xml', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml', '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Attachment test</w:t></w:r></w:p></w:body></w:document>'))],
   [excel, await zipFixture({ ...officeEntries('xl/workbook.xml', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml', '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="附件测试" sheetId="1" r:id="rId1"/></sheets></workbook>'),
     'xl/_rels/workbook.xml.rels': '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
@@ -162,7 +166,7 @@ try {
   assert.equal((await get(seeded.id)).attachments.find(asset => asset.id === seeded.legacy.id).relativePath, seeded.legacy.relativePath);
   await verifyOpen(fallbackName, lostName, openButton(fallbackName));
 
-  const imported = [pdf, word, excel, zipName, image];
+  const imported = [pdf, dottedPdf, hiddenFile, word, excel, zipName, image];
   await configure({ pick: imported.map(source) });
   await page.getByRole('button', { name: '添加附件', exact: true }).click();
   for (const name of imported.slice(0, -1)) await openButton(name).waitFor();
@@ -175,6 +179,8 @@ try {
   await start(packaged);
   await instrument();
   await resume();
+  await openButton(dottedPdf).getByText(/^PDF · /).waitFor();
+  await openButton(hiddenFile).getByText(/^文件 · /).waitFor();
   const output = process.env.NOTES_ATTACHMENT_TEST_DESKTOP === '1'
     ? desktopFolder = await fs.mkdtemp(path.join(await instance.evaluate(({ app }) => app.getPath('desktop')), '随手记附件验收-'))
     : root;
