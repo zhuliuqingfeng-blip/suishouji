@@ -5,7 +5,7 @@ import fsp from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Store } from './store.js';
-import { attachmentFilename, ExcelAttachmentPathError, prepareAttachmentForOpen, pruneOpenAttachmentCopies, saveAttachmentCopy } from './attachment-files.js';
+import { AttachmentOpenPathError, attachmentFilename, discardOpenAttachmentCopy, prepareAttachmentForOpen, pruneOpenAttachmentCopies, saveAttachmentCopy } from './attachment-files.js';
 import { showWindowsAttachmentSaveDialog } from './windows-attachment-save-dialog.js';
 import { createBackup, validateBackup, applyRestore, recoverInterruptedRestore, exportHtml } from './archive.js';
 import {buildDaysFile,serializeDaysFile,writeDaysFile,parseDaysFile,planDayImport,dayImportConflict,isLiveDataPath,MAX_DAYS_FILE_BYTES} from './important-days-transfer.js';
@@ -138,7 +138,7 @@ const methods: Record<string, (...args: any[]) => unknown> = {
     const attachment = store.attachment(id), source = store.assetPath(attachment);
     if (!fs.existsSync(source)) throw new Error('附件文件已丢失，可尝试从备份恢复');
     const name = attachment.kind === 'file' ? attachmentFilename(attachment) : attachment.name;
-    const executable = /\.(exe|com|bat|cmd|ps1|vbs|js|msi|scr|lnk|url|hta|reg|jse|vbe|wsf|wsh|pif|cpl|msp|appref-ms|application)$/i;
+    const executable = /\.(exe|com|bat|cmd|ps1|vbs|js|msi|scr|lnk|url|hta|reg|jse|vbe|wsf|wsh|pif|cpl|msp|appref-ms|application|appinstaller)$/i;
     if (executable.test(name) || executable.test(source)) {
       const answer = await dialog.showMessageBox(win!, { type: 'question', message: `打开可执行附件“${name}”？`, buttons: ['取消', '打开'], defaultId: 0, cancelId: 0 });
       if (answer.response !== 1) return;
@@ -147,7 +147,7 @@ const methods: Record<string, (...args: any[]) => unknown> = {
     if (attachment.kind === 'file') {
       try { file = await prepareAttachmentForOpen(source, name, attachmentCopyRoot()); }
       catch (error) {
-        if (error instanceof ExcelAttachmentPathError) throw error;
+        if (error instanceof AttachmentOpenPathError) throw error;
         if (distribution === 'portable') throw new Error('无法在免安装版文件夹创建附件副本。请确认该文件夹可写，或使用附件菜单的「另存为」。');
         throw new Error('无法准备附件副本，请检查临时文件夹是否可写后重试');
       }
@@ -157,8 +157,7 @@ const methods: Record<string, (...args: any[]) => unknown> = {
       if (error) throw new Error(error);
     } catch (error) {
       if (file === source) throw new Error(`无法打开附件：${error instanceof Error ? error.message : String(error)}`);
-      await fsp.rm(file, { force: true }).catch(() => undefined);
-      await fsp.rmdir(path.dirname(file)).catch(() => undefined);
+      await discardOpenAttachmentCopy(path.dirname(file));
       throw new Error(`无法打开“${name}”，请检查 Windows 是否已设置能打开此类文件的默认应用`);
     }
   },

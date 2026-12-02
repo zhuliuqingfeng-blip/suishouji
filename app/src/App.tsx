@@ -592,7 +592,7 @@ export default function App() {
             <EditorContent editor={editor}/>
             <section className="attachments-section">
               <div className="section-label"><h2>随附文件 <span>{files.length||''}</span></h2>{!readOnly&&<button onClick={()=>void pickFiles()}><Plus size={14}/>添加附件</button>}</div>
-              {files.length > 0 && <p className="attachment-hint" id="attachment-open-hint">打开的是临时副本。外部程序的 Ctrl+S 只会保存这份副本。要保留修改，请在外部程序中另存为。</p>}
+              {files.length > 0 && <p className="attachment-hint" id="attachment-open-hint">打开的是临时副本。外部程序的 Ctrl+S 只会保存这份副本。要保留修改，请在外部程序中另存到临时目录之外。</p>}
               {files.length ? <div className="attachment-grid">{files.map(attachment => {
                 const name = attachmentDisplayName(attachment);
                 const extension = attachmentExtension(name).toUpperCase();

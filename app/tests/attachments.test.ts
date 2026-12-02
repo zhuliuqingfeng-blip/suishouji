@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
-import { ExcelAttachmentPathError, prepareAttachmentForOpen, pruneOpenAttachmentCopies, saveAttachmentCopy } from '../electron/attachment-files.js';
+import { AttachmentOpenPathError, prepareAttachmentForOpen, pruneOpenAttachmentCopies, saveAttachmentCopy } from '../electron/attachment-files.js';
 import { attachmentExtension } from '../electron/attachment-name.js';
 import { testRoot } from '../scripts/paths.mjs';
 
@@ -49,11 +49,27 @@ test('Excel 打开副本去除方括号并限制完整路径，另存时保留�
 
   const incompatibleRoot = path.join(root, 'cache[work]');
   await fs.mkdir(incompatibleRoot);
-  await assert.rejects(prepareAttachmentForOpen(source, name, incompatibleRoot), ExcelAttachmentPathError);
+  await assert.rejects(prepareAttachmentForOpen(source, name, incompatibleRoot), AttachmentOpenPathError);
 
   const longRoot = path.join(root, 'x'.repeat(205 - root.length - path.sep.length));
   await fs.mkdir(longRoot);
-  await assert.rejects(prepareAttachmentForOpen(source, name, longRoot), ExcelAttachmentPathError);
+  await assert.rejects(prepareAttachmentForOpen(source, name, longRoot), AttachmentOpenPathError);
+});
+
+test('Word 打开副本限制完整路径长度并保留扩展名和内容', async t => {
+  await fs.mkdir(testRoot, { recursive: true });
+  const root = await fs.mkdtemp(path.join(testRoot, 'attachment-word-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const source = path.join(root, 'stored.docx');
+  const bytes = Buffer.from('word fixture');
+  await fs.writeFile(source, bytes);
+  const name = '长文件名' + '📄'.repeat(110) + '.DOCX';
+  const copy = await prepareAttachmentForOpen(source, name, root);
+  assert.ok(path.join(path.dirname(copy), name).length > 260);
+  assert.ok(copy.length <= 255);
+  assert.equal(path.extname(copy), '.DOCX');
+  assert.doesNotMatch(path.basename(copy, '.DOCX'), /[\uD800-\uDBFF]$/);
+  assert.deepEqual(await fs.readFile(copy), bytes);
 });
 
 test('只清理过期附件副本，保留新文件、最近修改的副本与外部目录', async t => {
@@ -64,9 +80,16 @@ test('只清理过期附件副本，保留新文件、最近修改的副本与�
   await fs.writeFile(source, '原始附件');
   const expired = await prepareAttachmentForOpen(source, path.basename(source), root);
   const edited = await prepareAttachmentForOpen(source, path.basename(source), root);
+  const replaced = await prepareAttachmentForOpen(source, path.basename(source), root);
+  const expiredWithoutOtherFiles = await prepareAttachmentForOpen(source, path.basename(source), root);
   const cache = path.dirname(path.dirname(expired));
-  const sidecar = path.join(path.dirname(expired), '报告.pdf.bak');
-  await fs.writeFile(sidecar, '外部程序生成的备份');
+  const savedAs = path.join(path.dirname(expired), '报告定稿.pdf');
+  await fs.writeFile(savedAs, '同目录另存的成果');
+  await fs.unlink(replaced);
+  await fs.writeFile(replaced, '原位置被重新保存');
+  const legacyFolder = await fs.mkdtemp(path.join(cache, 'file-'));
+  const untracked = path.join(legacyFolder, '未登记的成果.pdf');
+  await fs.writeFile(untracked, '保留');
   const otherFolder = path.join(cache, 'unrelated');
   await fs.mkdir(otherFolder);
   const dayMs = 24 * 60 * 60 * 1000;
@@ -74,11 +97,14 @@ test('只清理过期附件副本，保留新文件、最近修改的副本与�
   await pruneOpenAttachmentCopies(root, now);
   assert.equal(await fs.readFile(expired, 'utf8'), '原始附件');
 
-  const editedAt = new Date(now + 2 * dayMs);
-  await fs.utimes(edited, editedAt, editedAt);
+  await fs.writeFile(edited, '就地编辑的成果');
   await pruneOpenAttachmentCopies(root, now + 8 * dayMs);
-  await assert.rejects(fs.access(path.dirname(expired)), { code: 'ENOENT' });
-  assert.equal(await fs.readFile(edited, 'utf8'), '原始附件');
+  await assert.rejects(fs.access(expired), { code: 'ENOENT' });
+  await assert.rejects(fs.access(path.dirname(expiredWithoutOtherFiles)), { code: 'ENOENT' });
+  assert.equal(await fs.readFile(savedAs, 'utf8'), '同目录另存的成果');
+  assert.equal(await fs.readFile(edited, 'utf8'), '就地编辑的成果');
+  assert.equal(await fs.readFile(replaced, 'utf8'), '原位置被重新保存');
+  assert.equal(await fs.readFile(untracked, 'utf8'), '保留');
   assert.equal(await fs.readFile(source, 'utf8'), '原始附件');
   assert.ok((await fs.stat(otherFolder)).isDirectory());
 

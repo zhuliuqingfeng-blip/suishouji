@@ -135,6 +135,7 @@ const pdf = 'FPGA调试记录.pdf';
 const dottedPdf = '报告..pdf';
 const hiddenFile = '.env';
 const clickOnce = '部署清单.APPLICATION';
+const appInstaller = '应用安装清单.APPINSTALLER';
 const word = '文档 （会议） [v1] & 校稿.docx';
 const excel = '数据 (第 2 版) ＋备份.XLSX';
 const legacyName = '普通旧附件 [保留].txt';
@@ -147,6 +148,7 @@ const files = new Map([
   [dottedPdf, pdfFixture()],
   [hiddenFile, Buffer.from('TEST_ATTACHMENT=synthetic\n')],
   [clickOnce, Buffer.from('<test-fixture/>')],
+  [appInstaller, Buffer.from('<test-fixture/>')],
   [word, await zipFixture(officeEntries('word/document.xml', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml', '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Attachment test</w:t></w:r></w:p></w:body></w:document>'))],
   [excel, await zipFixture({ ...officeEntries('xl/workbook.xml', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml', '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="附件测试" sheetId="1" r:id="rId1"/></sheets></workbook>'),
     'xl/_rels/workbook.xml.rels': '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
@@ -237,7 +239,7 @@ try {
   assert.equal((await get(seeded.id)).attachments.find(asset => asset.id === seeded.legacy.id).relativePath, seeded.legacy.relativePath);
   await verifyOpen(fallbackName, lostName, openButton(fallbackName));
 
-  const imported = [pdf, dottedPdf, hiddenFile, clickOnce, word, excel, zipName, image];
+  const imported = [pdf, dottedPdf, hiddenFile, clickOnce, appInstaller, word, excel, zipName, image];
   await configure({ pick: imported.map(source) });
   await page.getByRole('button', { name: '添加附件', exact: true }).click();
   for (const name of imported.slice(0, -1)) await openButton(name).waitFor();
@@ -252,7 +254,7 @@ try {
   await resume();
   await openButton(dottedPdf).getByText(/^PDF · /).waitFor();
   await openButton(hiddenFile).getByText(/^文件 · /).waitFor();
-  await page.getByText(/Ctrl\+S 只会保存这份副本/).waitFor();
+  await page.getByText(/另存到临时目录之外/).waitFor();
   assert.equal(await openButton(pdf).getAttribute('aria-describedby'), 'attachment-open-hint');
   const output = process.env.NOTES_ATTACHMENT_TEST_DESKTOP === '1'
     ? desktopFolder = await fs.mkdtemp(path.join(await instance.evaluate(({ app }) => app.getPath('desktop')), '随手记附件验收-'))
@@ -262,18 +264,20 @@ try {
   await configure({ action: '打开临时副本' });
   await verifyOpen(word, word, menuButton(word));
   await verifyOpen(excel, excel, openButton(excel));
-  const clickOnceAsset = (await get(seeded.id)).attachments.find(asset => asset.name === clickOnce);
-  assert.equal(path.extname(clickOnceAsset.relativePath), '.bin');
-  await configure({ messageResponse: 0 });
-  const dispatchedBefore = (await readState('opens')).length;
-  await page.evaluate(id => window.notes.openAttachment(id), clickOnceAsset.id);
-  assert.equal((await readState('opens')).length, dispatchedBefore);
-  const confirmation = (await readState('confirmations')).at(-1);
-  assert.equal(confirmation.message, `打开可执行附件“${clickOnce}”？`);
-  assert.equal(confirmation.defaultId, 0);
-  assert.equal(confirmation.cancelId, 0);
-  await configure({ messageResponse: 1 });
-  await verifyOpen(clickOnce, clickOnce, openButton(clickOnce));
+  for (const installerName of [clickOnce, appInstaller]) {
+    const asset = (await get(seeded.id)).attachments.find(asset => asset.name === installerName);
+    assert.equal(path.extname(asset.relativePath), '.bin');
+    await configure({ messageResponse: 0 });
+    const dispatchedBefore = (await readState('opens')).length;
+    await page.evaluate(id => window.notes.openAttachment(id), asset.id);
+    assert.equal((await readState('opens')).length, dispatchedBefore);
+    const confirmation = (await readState('confirmations')).at(-1);
+    assert.equal(confirmation.message, `打开可执行附件“${installerName}”？`);
+    assert.equal(confirmation.defaultId, 0);
+    assert.equal(confirmation.cancelId, 0);
+    await configure({ messageResponse: 1 });
+    await verifyOpen(installerName, installerName, openButton(installerName));
+  }
 
   async function save(name, destination, trigger, selected = destination) {
     await configure({ action: '另存为' });
@@ -346,7 +350,7 @@ try {
   await openButton(fallbackName).waitFor();
   await page.locator('.tiptap img').waitFor();
   console.log(JSON.stringify({ version, baselineVersion, legacy: true, open: true, pdfDispatchedToWindows: pdfOpened.dispatched,
-    saveToDesktop: Boolean(desktopFolder), nativeSaveDialog: true, collision: true, clickOnceConfirmation: true,
+    saveToDesktop: Boolean(desktopFolder), nativeSaveDialog: true, collision: true, installerConfirmations: true,
     cancel: true, restored: true, images: 'inserted, saved, previewed and restored', root }));
 } catch (error) {
   if (page && !page.isClosed()) await page.screenshot({ path: path.join(root, 'failure.png') }).catch(() => {});
