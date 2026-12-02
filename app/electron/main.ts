@@ -37,6 +37,9 @@ const lock = app.requestSingleInstanceLock(); if (!lock) {if(maintenance)app.exi
 app.on('second-instance', () => { win?.show(); if (win?.isMinimized()) win.restore(); win?.focus(); });
 function dateStamp() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; }
 function fileStamp() { return `${dateStamp()}-${new Date().toTimeString().slice(0,8).replaceAll(':','')}`; }
+function attachmentCopyRoot() {
+  return distribution === 'portable' ? path.dirname(app.getPath('exe')) : app.getPath('temp');
+}
 async function exclusive<T>(action: () => Promise<T>): Promise<T> {
   if (busy) throw new Error('正在处理数据，请稍候'); busy = true; win?.webContents.send('notes:operation', true);
   try { return await action(); } finally { busy = false; win?.webContents.send('notes:operation', false); }
@@ -142,9 +145,10 @@ const methods: Record<string, (...args: any[]) => unknown> = {
     }
     let file = source;
     if (attachment.kind === 'file') {
-      try { file = await prepareAttachmentForOpen(source, name, app.getPath('temp')); }
+      try { file = await prepareAttachmentForOpen(source, name, attachmentCopyRoot()); }
       catch (error) {
         if (error instanceof ExcelAttachmentPathError) throw error;
+        if (distribution === 'portable') throw new Error('无法在免安装版文件夹创建附件副本。请确认该文件夹可写，或使用附件菜单的「另存为」。');
         throw new Error('无法准备附件副本，请检查临时文件夹是否可写后重试');
       }
     }
@@ -159,7 +163,7 @@ const methods: Record<string, (...args: any[]) => unknown> = {
     }
   },
   showAttachmentMenu: (position: MenuPosition) => popupMenu<AttachmentMenuAction>(position, choose => [
-    { label: '打开', click: () => choose('open') },
+    { label: '打开临时副本', click: () => choose('open') },
     { label: '另存为', click: () => choose('saveAs') },
   ]),
   saveAttachmentAs: async (id: string) => {
@@ -332,7 +336,7 @@ async function start() {
     if(state.maximized)win?.maximize();win?.show();
   });
   if (!app.isPackaged && process.env.VITE_DEV_SERVER_URL) await win.loadURL(process.env.VITE_DEV_SERVER_URL); else await win.loadFile(path.join(here, '../dist/index.html'));
-  const pruneAttachments = () => { void pruneOpenAttachmentCopies(app.getPath('temp')).catch(() => undefined); };
+  const pruneAttachments = () => { void pruneOpenAttachmentCopies(attachmentCopyRoot()).catch(() => undefined); };
   pruneAttachments();
   setInterval(pruneAttachments, 24 * 60 * 60 * 1000).unref();
   // If the UI cannot start, provide a native exit path instead of trapping the window.

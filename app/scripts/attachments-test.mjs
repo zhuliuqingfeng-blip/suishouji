@@ -252,12 +252,14 @@ try {
   await resume();
   await openButton(dottedPdf).getByText(/^PDF · /).waitFor();
   await openButton(hiddenFile).getByText(/^文件 · /).waitFor();
+  await page.getByText(/Ctrl\+S 只会保存这份副本/).waitFor();
+  assert.equal(await openButton(pdf).getAttribute('aria-describedby'), 'attachment-open-hint');
   const output = process.env.NOTES_ATTACHMENT_TEST_DESKTOP === '1'
     ? desktopFolder = await fs.mkdtemp(path.join(await instance.evaluate(({ app }) => app.getPath('desktop')), '随手记附件验收-'))
     : root;
   const pdfOpened = await verifyOpen(pdf, pdf, openButton(pdf));
   assert.equal(pdfOpened.dispatched, realOpen);
-  await configure({ action: '打开' });
+  await configure({ action: '打开临时副本' });
   await verifyOpen(word, word, menuButton(word));
   await verifyOpen(excel, excel, openButton(excel));
   const clickOnceAsset = (await get(seeded.id)).attachments.find(asset => asset.name === clickOnce);
@@ -296,7 +298,7 @@ try {
   await save(excel, path.join(output, excel), () => menuButton(excel).click());
   await save(zipName, path.join(output, zipName), () => menuButton(zipName).click());
   await save(fallbackName, path.join(output, fallbackName), () => menuButton(fallbackName).click());
-  for (const labels of await readState('menus')) assert.deepEqual(labels, ['打开', '另存为']);
+  for (const labels of await readState('menus')) assert.deepEqual(labels, ['打开临时副本', '另存为']);
 
   const detail = await get(seeded.id);
   const pdfAsset = detail.attachments.find(asset => asset.name === pdf);

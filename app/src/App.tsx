@@ -592,11 +592,12 @@ export default function App() {
             <EditorContent editor={editor}/>
             <section className="attachments-section">
               <div className="section-label"><h2>随附文件 <span>{files.length||''}</span></h2>{!readOnly&&<button onClick={()=>void pickFiles()}><Plus size={14}/>添加附件</button>}</div>
+              {files.length > 0 && <p className="attachment-hint" id="attachment-open-hint">打开的是临时副本。外部程序的 Ctrl+S 只会保存这份副本。要保留修改，请在外部程序中另存为。</p>}
               {files.length ? <div className="attachment-grid">{files.map(attachment => {
                 const name = attachmentDisplayName(attachment);
                 const extension = attachmentExtension(name).toUpperCase();
                 return <div className="attachment-row" key={attachment.id}>
-                  <button className="attachment-card" aria-label={`打开附件 ${name}`} title={`打开 ${name}`} onClick={() => void api.openAttachment(attachment.id).catch(report)}
+                  <button className="attachment-card" aria-label={`打开附件 ${name}`} aria-describedby="attachment-open-hint" title={`打开 ${name}`} onClick={() => void api.openAttachment(attachment.id).catch(report)}
                     onContextMenu={event => {
                       event.preventDefault();
                       const bounds = event.currentTarget.getBoundingClientRect();
@@ -605,7 +606,7 @@ export default function App() {
                     }}>
                     <FileText size={22}/><span><strong>{name}</strong><small>{extension || '文件'} · {sizeFor(attachment.size)}</small></span><ArrowUpRight size={16}/>
                   </button>
-                  <button type="button" className="icon-button attachment-actions" aria-haspopup="menu" aria-label={`附件操作 ${name}`} title="附件操作"
+                  <button type="button" className="icon-button attachment-actions" aria-haspopup="menu" aria-label={`附件操作 ${name}`} aria-describedby="attachment-open-hint" title="附件操作"
                     onClick={event => {
                       const bounds = event.currentTarget.getBoundingClientRect();
                       void showAttachmentMenu(attachment, { x: bounds.left, y: bounds.bottom });
