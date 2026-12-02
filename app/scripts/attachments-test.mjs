@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import electronPath from 'electron';
+import koffi from 'koffi';
 import { _electron as electron } from 'playwright';
 import { ZipFile } from 'yazl';
 import { appRoot, testRoot } from './paths.mjs';
@@ -14,21 +15,87 @@ const temp = await fs.mkdtemp(path.join(root, 'open-'));
 const baseline = process.env.NOTES_ATTACHMENT_BASELINE_EXE;
 const packaged = process.env.NOTES_PACKAGED_EXE;
 const realOpen = process.env.NOTES_ATTACHMENT_TEST_REAL_OPEN === '1';
-let instance, page, desktopFolder;
+let instance, page, appPid, desktopFolder;
+
+const user32 = koffi.load('user32.dll');
+const findWindow = user32.func('void * __stdcall FindWindowW(str16 className, str16 title)');
+const windowPid = user32.func('uint32_t __stdcall GetWindowThreadProcessId(void *window, _Out_ uint32_t *pid)');
+const getWindow = user32.func('void * __stdcall GetWindow(void *window, uint32_t relation)');
+const getClassName = user32.func('int __stdcall GetClassNameW(void *window, void *text, int characters)');
+const dialogItem = user32.func('void * __stdcall GetDlgItem(void *dialog, int id)');
+const controlId = user32.func('int __stdcall GetDlgCtrlID(void *window)');
+const sendTextMessage = user32.func('intptr_t __stdcall SendMessageTimeoutW(void *window, uint32_t message, uintptr_t param, void *text, uint32_t flags, uint32_t timeout, void *result)');
+const postCommand = user32.func('int __stdcall PostMessageW(void *window, uint32_t message, uintptr_t param, intptr_t argument)');
+const WM_COMMAND = 0x0111, WM_SETTEXT = 0x000c, WM_GETTEXT = 0x000d;
+const IDOK = 1, IDCANCEL = 2;
+
+function ownSaveDialog() {
+  const window = findWindow('#32770', '附件另存为');
+  if (!window) return null;
+  const pid = [0];
+  windowPid(window, pid);
+  return pid[0] === appPid ? window : null;
+}
+
+function windowClass(window) {
+  const value = Buffer.alloc(256);
+  const length = getClassName(window, value, value.length / 2);
+  return value.toString('utf16le', 0, length * 2);
+}
+
+function filenameControl(parent) {
+  for (let child = getWindow(parent, 5); child; child = getWindow(child, 2)) {
+    if (controlId(child) === 1001 && windowClass(child) === 'Edit') return child;
+    const edit = filenameControl(child);
+    if (edit) return edit;
+  }
+  return null;
+}
+
+function chooseDialogButton(window, id) {
+  return postCommand(window, WM_COMMAND, id, dialogItem(window, id) ?? 0);
+}
+
+async function finishSaveDialog(expectedName, selected) {
+  let window, edit, initialName;
+  const deadline = Date.now() + 10_000;
+  const current = Buffer.alloc(1024);
+  do {
+    window = ownSaveDialog();
+    if (window) {
+      edit = filenameControl(window) || dialogItem(window, 0x0480);
+      if (edit && sendTextMessage(edit, WM_GETTEXT, current.length / 2, current, 2, 1500, null)) {
+        initialName = current.toString('utf16le').split('\0', 1)[0];
+        if (initialName) break;
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 75));
+  } while (Date.now() < deadline);
+  const toast = () => page.locator('.toast').textContent({ timeout: 500 }).catch(() => '');
+  if (!window) throw new Error(`未找到进程 ${appPid} 的原生另存窗口。${await toast()}`);
+  assert.ok(edit, '原生另存窗口未显示文件名输入框');
+  assert.equal(initialName, expectedName);
+  if (selected) assert.ok(sendTextMessage(edit, WM_SETTEXT, 0, Buffer.from(`${selected}\0`, 'utf16le'), 2, 1500, null));
+  assert.ok(chooseDialogButton(window, selected ? IDOK : IDCANCEL));
+}
 
 async function start(exe) {
   const flags = process.env.NOTES_TEST_ELECTRON_NO_SANDBOX === '1' ? ['--no-sandbox'] : [];
   instance = await electron.launch({ executablePath: exe || electronPath, cwd: appRoot,
     args: exe ? flags : [...flags, '.'], env: { ...process.env, TEMP: temp, TMP: temp, NOTES_TEST_MODE: '1', NOTES_DATA_DIR: data } });
   page = await instance.firstWindow();
+  appPid = await instance.evaluate(() => process.pid);
   page.setDefaultTimeout(12_000);
   await page.getByRole('button', { name: '数据与设置', exact: true }).waitFor();
 }
 
 async function close() {
   if (!instance) return;
+  const window = ownSaveDialog();
+  if (window) postCommand(window, 0x0010, 0, 0);
   await instance.close();
   instance = undefined;
+  appPid = undefined;
 }
 
 function pdfFixture() {
@@ -67,6 +134,7 @@ function officeEntries(part, type, xml) {
 const pdf = 'FPGA调试记录.pdf';
 const dottedPdf = '报告..pdf';
 const hiddenFile = '.env';
+const clickOnce = '部署清单.APPLICATION';
 const word = '文档 （会议） [v1] & 校稿.docx';
 const excel = '数据 (第 2 版) ＋备份.XLSX';
 const legacyName = '普通旧附件 [保留].txt';
@@ -78,6 +146,7 @@ const files = new Map([
   [pdf, pdfFixture()],
   [dottedPdf, pdfFixture()],
   [hiddenFile, Buffer.from('TEST_ATTACHMENT=synthetic\n')],
+  [clickOnce, Buffer.from('<test-fixture/>')],
   [word, await zipFixture(officeEntries('word/document.xml', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml', '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Attachment test</w:t></w:r></w:p></w:body></w:document>'))],
   [excel, await zipFixture({ ...officeEntries('xl/workbook.xml', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml', '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="附件测试" sheetId="1" r:id="rId1"/></sheets></workbook>'),
     'xl/_rels/workbook.xml.rels': '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
@@ -100,13 +169,15 @@ async function instrument() {
   await instance.evaluate(({ app, dialog, Menu, shell }, { realOpen, temp }) => {
     app.setPath('temp', temp);
     const originalOpen = shell.openPath;
-    const state = globalThis.attachmentTest = { opens: [], saved: [], menus: [] };
+    const state = globalThis.attachmentTest = { opens: [], confirmations: [], menus: [] };
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: state.pick });
-    dialog.showSaveDialog = async (_window, options) => {
-      state.saved.push(options);
+    dialog.showSaveDialog = async () => {
       return { canceled: !state.destination, filePath: state.destination };
     };
-    dialog.showMessageBox = async () => ({ response: 1 });
+    dialog.showMessageBox = async (_window, options) => {
+      state.confirmations.push(options);
+      return { response: state.messageResponse ?? 1 };
+    };
     Menu.prototype.popup = function (options) {
       state.menus.push(this.items.map(item => item.label));
       this.items.find(item => item.label === state.action)?.click();
@@ -166,7 +237,7 @@ try {
   assert.equal((await get(seeded.id)).attachments.find(asset => asset.id === seeded.legacy.id).relativePath, seeded.legacy.relativePath);
   await verifyOpen(fallbackName, lostName, openButton(fallbackName));
 
-  const imported = [pdf, dottedPdf, hiddenFile, word, excel, zipName, image];
+  const imported = [pdf, dottedPdf, hiddenFile, clickOnce, word, excel, zipName, image];
   await configure({ pick: imported.map(source) });
   await page.getByRole('button', { name: '添加附件', exact: true }).click();
   for (const name of imported.slice(0, -1)) await openButton(name).waitFor();
@@ -189,13 +260,25 @@ try {
   await configure({ action: '打开' });
   await verifyOpen(word, word, menuButton(word));
   await verifyOpen(excel, excel, openButton(excel));
+  const clickOnceAsset = (await get(seeded.id)).attachments.find(asset => asset.name === clickOnce);
+  assert.equal(path.extname(clickOnceAsset.relativePath), '.bin');
+  await configure({ messageResponse: 0 });
+  const dispatchedBefore = (await readState('opens')).length;
+  await page.evaluate(id => window.notes.openAttachment(id), clickOnceAsset.id);
+  assert.equal((await readState('opens')).length, dispatchedBefore);
+  const confirmation = (await readState('confirmations')).at(-1);
+  assert.equal(confirmation.message, `打开可执行附件“${clickOnce}”？`);
+  assert.equal(confirmation.defaultId, 0);
+  assert.equal(confirmation.cancelId, 0);
+  await configure({ messageResponse: 1 });
+  await verifyOpen(clickOnce, clickOnce, openButton(clickOnce));
 
   async function save(name, destination, trigger, selected = destination) {
-    await configure({ action: '另存为', destination: selected });
+    await configure({ action: '另存为' });
     await trigger();
+    await finishSaveDialog(name, selected);
     const expected = path.basename(destination);
     await page.getByText(`已保存 ${expected}`, { exact: true }).waitFor();
-    assert.equal((await readState('saved')).at(-1).defaultPath, name);
     assert.deepEqual(await fs.readFile(destination), files.get(name === fallbackName ? lostName : name));
   }
 
@@ -204,6 +287,7 @@ try {
   const olderContent = Buffer.from('already exists, must stay');
   await fs.writeFile(pdfDestination, olderContent);
   await menuButton(pdf).click();
+  await finishSaveDialog(pdf, pdfDestination);
   await page.getByText('已保留同名文件，副本保存为 FPGA调试记录 (2).pdf', { exact: true }).waitFor();
   assert.deepEqual(await fs.readFile(pdfDestination), olderContent);
   assert.deepEqual(await fs.readFile(path.join(output, 'FPGA调试记录 (2).pdf')), files.get(pdf));
@@ -217,10 +301,12 @@ try {
   const detail = await get(seeded.id);
   const pdfAsset = detail.attachments.find(asset => asset.name === pdf);
   assert.notEqual(path.basename(pdfAsset.relativePath), pdf);
-  await configure({ destination: undefined });
-  assert.equal(await page.evaluate(id => window.notes.saveAttachmentAs(id), pdfAsset.id), null);
-  await configure({ destination: path.join(data, pdf) });
-  await assert.rejects(page.evaluate(id => window.notes.saveAttachmentAs(id), pdfAsset.id), /数据目录以外/);
+  const cancelled = page.evaluate(id => window.notes.saveAttachmentAs(id), pdfAsset.id);
+  await finishSaveDialog(pdf);
+  assert.equal(await cancelled, null);
+  const refused = assert.rejects(page.evaluate(id => window.notes.saveAttachmentAs(id), pdfAsset.id), /数据目录以外/);
+  await finishSaveDialog(pdf, path.join(data, pdf));
+  await refused;
   await assert.rejects(fs.access(path.join(data, pdf)), { code: 'ENOENT' });
   await configure({ openError: 'no associated application' });
   await openButton(pdf).click();
@@ -258,7 +344,8 @@ try {
   await openButton(fallbackName).waitFor();
   await page.locator('.tiptap img').waitFor();
   console.log(JSON.stringify({ version, baselineVersion, legacy: true, open: true, pdfDispatchedToWindows: pdfOpened.dispatched,
-    saveToDesktop: Boolean(desktopFolder), collision: true, cancel: true, restored: true, images: 'inserted, saved, previewed and restored', root }));
+    saveToDesktop: Boolean(desktopFolder), nativeSaveDialog: true, collision: true, clickOnceConfirmation: true,
+    cancel: true, restored: true, images: 'inserted, saved, previewed and restored', root }));
 } catch (error) {
   if (page && !page.isClosed()) await page.screenshot({ path: path.join(root, 'failure.png') }).catch(() => {});
   throw error;

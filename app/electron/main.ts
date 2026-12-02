@@ -6,6 +6,7 @@ import {randomUUID} from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Store } from './store.js';
 import { attachmentFilename, prepareAttachmentForOpen, pruneOpenAttachmentCopies, saveAttachmentCopy } from './attachment-files.js';
+import { showWindowsAttachmentSaveDialog } from './windows-attachment-save-dialog.js';
 import { createBackup, validateBackup, applyRestore, recoverInterruptedRestore, exportHtml } from './archive.js';
 import {buildDaysFile,serializeDaysFile,writeDaysFile,parseDaysFile,planDayImport,dayImportConflict,isLiveDataPath,MAX_DAYS_FILE_BYTES} from './important-days-transfer.js';
 import type {DayFileRecord} from './important-days-transfer.js';
@@ -134,7 +135,7 @@ const methods: Record<string, (...args: any[]) => unknown> = {
     const attachment = store.attachment(id), source = store.assetPath(attachment);
     if (!fs.existsSync(source)) throw new Error('附件文件已丢失，可尝试从备份恢复');
     const name = attachment.kind === 'file' ? attachmentFilename(attachment) : attachment.name;
-    const executable = /\.(exe|com|bat|cmd|ps1|vbs|js|msi|scr|lnk|url|hta|reg|jse|vbe|wsf|wsh|pif|cpl|msp|appref-ms)$/i;
+    const executable = /\.(exe|com|bat|cmd|ps1|vbs|js|msi|scr|lnk|url|hta|reg|jse|vbe|wsf|wsh|pif|cpl|msp|appref-ms|application)$/i;
     if (executable.test(name) || executable.test(source)) {
       const answer = await dialog.showMessageBox(win!, { type: 'question', message: `打开可执行附件“${name}”？`, buttons: ['取消', '打开'], defaultId: 0, cancelId: 0 });
       if (answer.response !== 1) return;
@@ -164,9 +165,12 @@ const methods: Record<string, (...args: any[]) => unknown> = {
     const source = store.assetPath(attachment);
     if (!fs.existsSync(source)) throw new Error('附件文件已丢失，可尝试从备份恢复');
     const name = attachmentFilename(attachment);
-    const picked = await dialog.showSaveDialog(win!, { title: '附件另存为', defaultPath: name, buttonLabel: '保存副本' });
-    if (picked.canceled || !picked.filePath) return null;
-    const destination = path.extname(picked.filePath) ? picked.filePath : picked.filePath + path.extname(name);
+    const picked = process.platform === 'win32'
+      ? await showWindowsAttachmentSaveDialog(win!.getNativeWindowHandle(), name)
+      : await dialog.showSaveDialog(win!, { title: '附件另存为', defaultPath: name, buttonLabel: '保存副本' })
+        .then(result => result.canceled ? null : result.filePath);
+    if (!picked) return null;
+    const destination = path.extname(picked) ? picked : picked + path.extname(name);
     try { return await saveAttachmentCopy(source, destination, dataDir); }
     catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
