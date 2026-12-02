@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
-import { prepareAttachmentForOpen, pruneOpenAttachmentCopies } from '../electron/attachment-files.js';
+import { ExcelAttachmentPathError, prepareAttachmentForOpen, pruneOpenAttachmentCopies, saveAttachmentCopy } from '../electron/attachment-files.js';
 import { attachmentExtension } from '../electron/attachment-name.js';
 import { testRoot } from '../scripts/paths.mjs';
 
@@ -13,6 +13,47 @@ test('附件类型取最后一段扩展名，隐藏文件与末尾点号不显�
   assert.equal(attachmentExtension('.env'), '');
   assert.equal(attachmentExtension('报告.'), '');
   assert.equal(attachmentExtension('README'), '');
+});
+
+test('Excel 打开副本去除方括号并限制完整路径，另存时保留原文件名', async t => {
+  await fs.mkdir(testRoot, { recursive: true });
+  const root = await fs.mkdtemp(path.join(testRoot, 'attachment-excel-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const data = path.join(root, 'data');
+  const output = path.join(root, 'output');
+  await fs.mkdir(data);
+  await fs.mkdir(output);
+  const source = path.join(data, 'stored.xlsx');
+  const content = Buffer.from('workbook fixture');
+  await fs.writeFile(source, content);
+
+  const name = '预算[定稿].XLSX';
+  const copy = await prepareAttachmentForOpen(source, name, root);
+  assert.equal(path.basename(copy), '预算_定稿_.XLSX');
+  assert.deepEqual(await fs.readFile(copy), content);
+
+  const longName = `预算${'📊'.repeat(100)}.xlsm`;
+  const shortCopy = await prepareAttachmentForOpen(source, longName, root);
+  assert.ok(path.join(path.dirname(shortCopy), longName).length > 218);
+  assert.ok(shortCopy.length <= 218);
+  assert.equal(path.extname(shortCopy), '.xlsm');
+  assert.doesNotMatch(path.basename(shortCopy, '.xlsm'), /[\uD800-\uDBFF]$/);
+  assert.deepEqual(await fs.readFile(shortCopy), content);
+
+  const compatibleName = '预算.xls';
+  assert.equal(path.basename(await prepareAttachmentForOpen(source, compatibleName, root)), compatibleName);
+  const otherName = '预算[定稿].pdf';
+  assert.equal(path.basename(await prepareAttachmentForOpen(source, otherName, root)), otherName);
+  assert.deepEqual(await saveAttachmentCopy(source, path.join(output, name), data), { name, renamed: false });
+  assert.deepEqual(await fs.readFile(path.join(output, name)), content);
+
+  const incompatibleRoot = path.join(root, 'cache[work]');
+  await fs.mkdir(incompatibleRoot);
+  await assert.rejects(prepareAttachmentForOpen(source, name, incompatibleRoot), ExcelAttachmentPathError);
+
+  const longRoot = path.join(root, 'x'.repeat(205 - root.length - path.sep.length));
+  await fs.mkdir(longRoot);
+  await assert.rejects(prepareAttachmentForOpen(source, name, longRoot), ExcelAttachmentPathError);
 });
 
 test('只清理过期附件副本，保留新文件、最近修改的副本与外部目录', async t => {

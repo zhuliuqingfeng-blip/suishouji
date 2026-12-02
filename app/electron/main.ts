@@ -5,7 +5,7 @@ import fsp from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Store } from './store.js';
-import { attachmentFilename, prepareAttachmentForOpen, pruneOpenAttachmentCopies, saveAttachmentCopy } from './attachment-files.js';
+import { attachmentFilename, ExcelAttachmentPathError, prepareAttachmentForOpen, pruneOpenAttachmentCopies, saveAttachmentCopy } from './attachment-files.js';
 import { showWindowsAttachmentSaveDialog } from './windows-attachment-save-dialog.js';
 import { createBackup, validateBackup, applyRestore, recoverInterruptedRestore, exportHtml } from './archive.js';
 import {buildDaysFile,serializeDaysFile,writeDaysFile,parseDaysFile,planDayImport,dayImportConflict,isLiveDataPath,MAX_DAYS_FILE_BYTES} from './important-days-transfer.js';
@@ -143,7 +143,10 @@ const methods: Record<string, (...args: any[]) => unknown> = {
     let file = source;
     if (attachment.kind === 'file') {
       try { file = await prepareAttachmentForOpen(source, name, app.getPath('temp')); }
-      catch { throw new Error('无法准备附件副本，请检查临时文件夹是否可写后重试'); }
+      catch (error) {
+        if (error instanceof ExcelAttachmentPathError) throw error;
+        throw new Error('无法准备附件副本，请检查临时文件夹是否可写后重试');
+      }
     }
     try {
       const error = await shell.openPath(file);
