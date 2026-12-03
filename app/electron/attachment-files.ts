@@ -16,6 +16,13 @@ const shellPathLimit = 255;
 
 export class AttachmentOpenPathError extends Error {}
 
+interface OpenCopyOwner {
+  attachmentId: string;
+  library: string;
+}
+
+type OpenCopyCutoff = (owner: OpenCopyOwner | undefined) => number | undefined;
+
 export function attachmentFilename(attachment: Attachment): string {
   // Imported metadata may come from a platform with different filename rules.
   const name = attachmentDisplayName(attachment).replace(new RegExp(invalidFilename.source, 'g'), '_').replace(/[ .]+$/, '');
@@ -44,7 +51,7 @@ function openCopyIdentity(info: BigIntStats) {
   return [info.dev, info.ino, info.birthtimeNs, info.mtimeNs, info.ctimeNs, info.size].join(':');
 }
 
-export async function prepareAttachmentForOpen(source: string, name: string, tempRoot: string) {
+export async function prepareAttachmentForOpen(source: string, name: string, tempRoot: string, owner: OpenCopyOwner) {
   const cache = path.resolve(tempRoot, openAttachmentCacheName);
   await fs.mkdir(cache, { recursive: true });
   if (!(await fs.lstat(cache)).isDirectory()) throw new Error('临时附件位置无效');
@@ -56,7 +63,7 @@ export async function prepareAttachmentForOpen(source: string, name: string, tem
     copied = copy;
     const info = await fs.lstat(copy, { bigint: true });
     await fs.writeFile(path.join(folder, openCopyRecord), JSON.stringify({
-      name: path.basename(copy), identity: openCopyIdentity(info),
+      name: path.basename(copy), identity: openCopyIdentity(info), owner,
     }), { flag: 'wx' });
     return copy;
   } catch (error) {
@@ -66,39 +73,62 @@ export async function prepareAttachmentForOpen(source: string, name: string, tem
   }
 }
 
-export async function discardOpenAttachmentCopy(folder: string, cutoff = Infinity) {
+export async function discardOpenAttachmentCopy(folder: string, chooseCutoff: OpenCopyCutoff = () => Infinity) {
+  let selected = false;
   try {
     const folderInfo = await fs.lstat(folder);
-    if (!folderInfo.isDirectory() || Math.max(folderInfo.birthtimeMs, folderInfo.mtimeMs) > cutoff) return;
+    if (!folderInfo.isDirectory()) return false;
     const recordPath = path.join(folder, openCopyRecord);
     const recordInfo = await fs.lstat(recordPath);
-    if (!recordInfo.isFile() || recordInfo.size > 4096) return;
+    if (!recordInfo.isFile() || recordInfo.size > 4096) return false;
     const record = JSON.parse(await fs.readFile(recordPath, 'utf8'));
     const name = record?.name;
-    if (typeof name !== 'string' || !name || invalidFilename.test(name) || /[ .]$/.test(name) || reservedFilename.test(name) || name.toLowerCase() === openCopyRecord) return;
+    if (typeof name !== 'string' || !name || invalidFilename.test(name) || /[ .]$/.test(name) || reservedFilename.test(name) || name.toLowerCase() === openCopyRecord) return false;
+    const owner = record?.owner;
+    const validOwner = typeof owner?.library === 'string' && typeof owner?.attachmentId === 'string';
+    const cutoff = chooseCutoff(validOwner ? owner : undefined);
+    if (cutoff === undefined || Math.max(folderInfo.birthtimeMs, folderInfo.mtimeMs) > cutoff) return false;
+    selected = true;
     const copy = path.join(folder, name);
     const copyInfo = await fs.lstat(copy, { bigint: true });
     // Save As can leave new files here, and some editors replace the original directory entry on save.
-    if (!copyInfo.isFile() || !copyInfo.ino || openCopyIdentity(copyInfo) !== record.identity) return;
+    if (!copyInfo.isFile() || openCopyIdentity(copyInfo) !== record.identity) return false;
+    if (!copyInfo.ino) return true;
     await fs.unlink(copy);
-    await fs.unlink(recordPath);
-    await fs.rmdir(folder);
-  } catch {
-    // A locked file or a folder with user files can remain in place.
+    await fs.unlink(recordPath).catch(() => undefined);
+    await fs.rmdir(folder).catch(() => undefined);
+    return false;
+  } catch (error) {
+    // A selected copy may be in use. Its record will let a later sweep retry it.
+    return selected && (error as NodeJS.ErrnoException).code !== 'ENOENT';
   }
 }
 
-export async function pruneOpenAttachmentCopies(tempRoot: string, now = Date.now()) {
+async function cleanOpenAttachmentCopies(tempRoot: string, chooseCutoff: OpenCopyCutoff) {
   const cache = path.join(tempRoot, openAttachmentCacheName);
-  const cacheInfo = await fs.lstat(cache).catch(() => undefined);
-  if (!cacheInfo?.isDirectory()) return;
-  const cutoff = now - openAttachmentRetentionMs;
+  const cacheInfo = await fs.lstat(cache).catch(error => {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return undefined;
+  });
+  if (!cacheInfo) return 0;
+  if (!cacheInfo.isDirectory()) throw new Error('临时附件位置无效');
   const entries = await fs.readdir(cache, { withFileTypes: true });
+  let pending = 0;
   for (const entry of entries) {
     if (!entry.isDirectory() || !entry.name.startsWith(openAttachmentFolderPrefix) ||
         !/^[a-z0-9]{6,}$/i.test(entry.name.slice(openAttachmentFolderPrefix.length))) continue;
-    await discardOpenAttachmentCopy(path.join(cache, entry.name), cutoff);
+    if (await discardOpenAttachmentCopy(path.join(cache, entry.name), chooseCutoff)) pending++;
   }
+  return pending;
+}
+
+export async function pruneOpenAttachmentCopies(tempRoot: string, now = Date.now(), isOrphan?: (owner: OpenCopyOwner) => boolean) {
+  return cleanOpenAttachmentCopies(tempRoot, owner => owner && isOrphan?.(owner) ? Infinity : now - openAttachmentRetentionMs);
+}
+
+export async function discardDeletedAttachmentCopies(tempRoot: string, library: string, attachmentIds: ReadonlySet<string>) {
+  if (!attachmentIds.size) return 0;
+  return cleanOpenAttachmentCopies(tempRoot, owner => owner?.library === library && attachmentIds.has(owner.attachmentId) ? Infinity : undefined);
 }
 
 export async function saveAttachmentCopy(source: string, requestedPath: string, dataDir: string) {

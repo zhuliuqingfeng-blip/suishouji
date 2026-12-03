@@ -45,7 +45,7 @@ export interface NotesAPI {
   list(filter: Filter): Promise<NoteSummary[]>; overview(): Promise<Overview>;
   create(): Promise<NoteDetail>; get(id: string): Promise<NoteDetail>; save(input: NoteInput): Promise<Note>;
   pin(id: string, pinned: boolean): Promise<void>; trash(id: string): Promise<void>; restoreNote(id: string): Promise<void>;
-  remove(id: string): Promise<void>; emptyTrash(): Promise<void>;
+  remove(id: string): Promise<BatchResult>; emptyTrash(): Promise<BatchResult>;
   trashMany(ids: string[]): Promise<BatchResult>; restoreMany(ids: string[]): Promise<BatchResult>;
   removeMany(ids: string[]): Promise<BatchResult>; undoDelete(token: string): Promise<BatchResult>;
   pickFiles(noteId: string): Promise<Attachment[]>;

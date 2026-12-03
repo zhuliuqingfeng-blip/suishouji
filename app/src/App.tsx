@@ -408,13 +408,23 @@ export default function App() {
         const nearby=[...oldList.slice(oldIndex+1),...oldList.slice(0,Math.max(0,oldIndex)).reverse()].find(n=>rows.some(r=>r.id===n.id))??rows[0];
         showDetail(nearby?await api.get(nearby.id):null);
       }
-      if(result.failed.length){setSelecting(true);setChecked(new Set(result.failed.map(f=>f.id)));setLayout(p=>({...p,indexHidden:false,focused:false}));notify(`成功 ${result.succeeded.length} 条，失败 ${result.failed.length} 条：${result.failed[0].error}`,true);}
+      const warning = result.warnings?.join(' ');
+      if(result.failed.length){setSelecting(true);setChecked(new Set(result.failed.map(f=>f.id)));setLayout(p=>({...p,indexHidden:false,focused:false}));notify([`成功 ${result.succeeded.length} 条，失败 ${result.failed.length} 条：${result.failed[0].error}`, warning].filter(Boolean).join(' '),true);}
       else clearSelection();
       if(kind!=='delete'&&result.succeeded.length)setUndo(null);
       if(result.undo){setUndo({...result.undo,count:result.succeeded.length});setUndoSeconds(10);}
-      else if(!result.failed.length)notify(`已${kind==='restore'?'恢复':'永久删除'} ${result.succeeded.length} 条记录`);
-      if(result.warnings?.length)notify(result.warnings[0],true);
+      else if(!result.failed.length)notify(warning || `已${kind==='restore'?'恢复':'永久删除'} ${result.succeeded.length} 条记录`, !!warning);
     }catch(e){report(e);}finally{setSwitching(false);}
+  }
+  async function emptyTrash() {
+    await act(async () => {
+      const result = await api.emptyTrash();
+      if (result.cancelled) return;
+      if (!(await api.overview()).trash) setUndo(null);
+      const messages = [...(result.warnings ?? [])];
+      if (result.failed.length) messages.unshift(`已删除 ${result.succeeded.length} 条，失败 ${result.failed.length} 条：${result.failed[0].error}`);
+      if (messages.length) notify(messages.join(' '), true);
+    }, undefined, true);
   }
   async function undoDeletion(){if(!undo||blocked)return;const token=undo.token;await act(async()=>{const result=await api.undoDelete(token);setUndo(null);notify(`已撤销删除，恢复 ${result.succeeded.length} 条记录`);},undefined,true);}
   function contextPin(id:string){void act(async()=>{const target=list.find(n=>n.id===id);if(!target)return;await api.pin(id,!target.pinned);if(current.current?.note.id===id){const next=await api.get(id);current.current=next;setDetail(next);}});}
@@ -546,7 +556,7 @@ export default function App() {
           <div className="index-options"><select aria-label="记录排序" value={sort} disabled={blocked} onChange={e=>setSort(e.target.value as SortOrder)}><option value="updated">最近修改</option><option value="created">最近创建</option><option value="title">标题排序</option></select>{inLibrary&&<button className="header-toggle" aria-pressed={compactLibrary} title={compactLibrary?'恢复顶部标题和常规行距':'缩小顶部标题和记录行距，显示更多记录'} onClick={()=>setLayout(p=>({...p,libraryHeaderHeight:compactLibrary?LIBRARY_HEADER.default:LIBRARY_HEADER.min}))}>{compactLibrary?<PanelTopOpen size={15}/>:<PanelTopClose size={15}/>}<span>{compactLibrary?'舒展视图':'紧凑视图'}</span></button>}<button className="filter-toggle" aria-label={layout.filtersCollapsed?'展开标签筛选':'收起标签筛选'} aria-expanded={!layout.filtersCollapsed} onClick={()=>setLayout(p=>({...p,filtersCollapsed:!p.filtersCollapsed}))}><SlidersHorizontal size={15}/><span>筛选</span></button><button className="multi-toggle" aria-pressed={selecting} disabled={blocked||listPending||!list.length} onClick={()=>{if(selecting)clearSelection();else setSelecting(true);}}><CheckSquare size={15}/>{selecting?'退出多选':'多选'}</button></div>
         </div>
         <div className="collection-filters" hidden={layout.filtersCollapsed} aria-label="标签筛选"><span>标签</span><button disabled={blocked} className={!tag?'chosen':''} onClick={()=>void changeView(trash)}>全部</button>{overview.tags.map(t=><button disabled={blocked} key={t.name} className={tag===t.name?'chosen':''} onClick={()=>void changeView(false,t.name)}>{t.name}<small>{t.count}</small></button>)}{!overview.tags.length&&<span className="filter-empty">在记录中添加标签，即可在这里筛选</span>}</div>
-        {selecting?<div className="selection-bar" aria-label="批量操作"><strong>已选 {checked.size} 条</strong><button disabled={blocked||listPending} onClick={()=>{setChecked(new Set(list.map(n=>n.id)));anchor.current=list[0]?.id??null;}}>全选当前结果</button><button disabled={blocked} onClick={clearSelection}>取消选择</button><div>{trash&&<button disabled={blocked||listPending||!checked.size} onClick={()=>void batchAction('restore',[...checked])}><RotateCcw size={14}/>恢复所选</button>}<button className="danger" disabled={blocked||listPending||!checked.size} onClick={()=>void batchAction(trash?'remove':'delete',[...checked])}><Trash2 size={14}/>{trash?'永久删除所选':'删除所选'}</button></div></div>:trash&&overview.trash>0?<div className="trash-list-actions"><span>恢复后可继续编辑</span><button disabled={blocked} onClick={()=>void act(async()=>{await api.emptyTrash();if(!(await api.overview()).trash)setUndo(null);},undefined,true)}>清空回收站</button></div>:null}
+        {selecting?<div className="selection-bar" aria-label="批量操作"><strong>已选 {checked.size} 条</strong><button disabled={blocked||listPending} onClick={()=>{setChecked(new Set(list.map(n=>n.id)));anchor.current=list[0]?.id??null;}}>全选当前结果</button><button disabled={blocked} onClick={clearSelection}>取消选择</button><div>{trash&&<button disabled={blocked||listPending||!checked.size} onClick={()=>void batchAction('restore',[...checked])}><RotateCcw size={14}/>恢复所选</button>}<button className="danger" disabled={blocked||listPending||!checked.size} onClick={()=>void batchAction(trash?'remove':'delete',[...checked])}><Trash2 size={14}/>{trash?'永久删除所选':'删除所选'}</button></div></div>:trash&&overview.trash>0?<div className="trash-list-actions"><span>恢复后可继续编辑</span><button disabled={blocked} onClick={()=>void emptyTrash()}>清空回收站</button></div>:null}
         <div className="index-columns" aria-hidden="true"><span>序</span><span>记录</span><span>标签</span><span>附件</span><span>{sort==='created'?'创建时间':'修改时间'}</span><span/></div>
         {inLibrary&&<LibraryHeightSplitter heading={libraryHeading} list={listArea} onChange={libraryHeaderHeight=>setLayout(p=>({...p,libraryHeaderHeight}))}/>}
         <div className="note-list" ref={listArea} tabIndex={0} aria-label="记录列表" aria-busy={listPending} onKeyDown={e=>{
