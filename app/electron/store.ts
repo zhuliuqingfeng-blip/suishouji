@@ -251,6 +251,7 @@ export class Store {
     assertId(id); const row = this.db.prepare('SELECT * FROM attachments WHERE id=?').get(id);
     if (!row) throw new Error('找不到附件'); return row as unknown as Attachment;
   }
+  hasAttachment(id: string) { return !!this.db.prepare('SELECT 1 FROM attachments WHERE id=?').get(id); }
   assetPath(asset: Attachment): string {
     if (!/^attachments\/[a-f\d-]{36}\.[a-z0-9]{1,10}$/.test(asset.relativePath)) throw new Error('附件路径无效');
     return path.join(this.root, ...asset.relativePath.split('/'));

@@ -5,10 +5,12 @@ import fsp from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Store } from './store.js';
+import { AttachmentOpenPathError, attachmentFilename, discardDeletedAttachmentCopies, discardOpenAttachmentCopy, prepareAttachmentForOpen, pruneOpenAttachmentCopies, saveAttachmentCopy } from './attachment-files.js';
+import { showWindowsAttachmentSaveDialog } from './windows-attachment-save-dialog.js';
 import { createBackup, validateBackup, applyRestore, recoverInterruptedRestore, exportHtml } from './archive.js';
 import {buildDaysFile,serializeDaysFile,writeDaysFile,parseDaysFile,planDayImport,dayImportConflict,isLiveDataPath,MAX_DAYS_FILE_BYTES} from './important-days-transfer.js';
 import type {DayFileRecord} from './important-days-transfer.js';
-import type { ClipboardRevision, Filter, MenuPosition, NoteInput, TextMenuAction, TextMenuOptions, ImportantDayInput, DayExportResult, DayImportPreview, DayImportResult } from './shared.js';
+import type { AttachmentMenuAction, ClipboardRevision, Filter, MenuPosition, NoteInput, TextMenuAction, TextMenuOptions, ImportantDayInput, DayExportResult, DayImportPreview, DayImportResult } from './shared.js';
 import { windowsClipboardRevision, writeWindowsClipboardImage } from './windows-image-clipboard.js';
 import { fitWindow,readWindowState,writeWindowState } from './window-state.js';
 import {storageLocation} from './storage-location.js';
@@ -22,11 +24,14 @@ const testMode = process.env.NOTES_TEST_MODE === '1';
 const metadata=JSON.parse(fs.readFileSync(path.join(here,'../package.json'),'utf8')) as {distribution?:string;installerIdentity?:{appId:string;guid:string}};
 const maintenance=process.argv.includes('--installer-maintenance');
 const {dataDir,distribution}=storageLocation({packaged:app.isPackaged,distribution:metadata.distribution,exe:app.getPath('exe'),localAppData:process.env.LOCALAPPDATA||path.join(app.getPath('home'),'AppData','Local'),developmentRoot:process.cwd(),testMode,testData:process.env.NOTES_DATA_DIR});
+const attachmentLibrary = distribution === 'portable' ? 'portable' : dataDir;
+const permanentDeleteDetails = '随手记创建且未修改的附件副本也会清理。编辑过的副本和另存的文件会保留。被其他程序占用的副本会在后续清理时重试。此操作无法撤销。';
 fs.mkdirSync(dataDir, { recursive: true });
 app.setPath('userData', path.join(dataDir, '.运行缓存'));
 if(process.platform==='win32')app.setAppUserModelId(distribution==='installed'?'local.suishouji.desktop':'local.suishouji.desktop.portable');
 protocol.registerSchemesAsPrivileged([{ scheme: 'app-asset', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
 let win: BrowserWindow | null = null, store: Store, busy = false, mayClose = false, backupWarning: string | null = null, lastBackup: string | null = null;
+let pendingAttachmentOperation = Promise.resolve();
 // One export location and one staged import live in the main process only; the
 // renderer receives a file count, a preview summary and an opaque token.
 let lastDaysExport: string | null = null, pendingDaysImport: { token: string; rows: DayFileRecord[]; createdAt: number } | null = null;
@@ -35,9 +40,31 @@ const lock = app.requestSingleInstanceLock(); if (!lock) {if(maintenance)app.exi
 app.on('second-instance', () => { win?.show(); if (win?.isMinimized()) win.restore(); win?.focus(); });
 function dateStamp() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; }
 function fileStamp() { return `${dateStamp()}-${new Date().toTimeString().slice(0,8).replaceAll(':','')}`; }
+function attachmentCopyRoot() {
+  return distribution === 'portable' ? path.dirname(app.getPath('exe')) : app.getPath('temp');
+}
+function orderAttachmentOperations<T>(action: () => Promise<T>): Promise<T> {
+  const next = pendingAttachmentOperation.then(action);
+  pendingAttachmentOperation = next.then(() => undefined, () => undefined);
+  return next;
+}
 async function exclusive<T>(action: () => Promise<T>): Promise<T> {
   if (busy) throw new Error('正在处理数据，请稍候'); busy = true; win?.webContents.send('notes:operation', true);
   try { return await action(); } finally { busy = false; win?.webContents.send('notes:operation', false); }
+}
+function removePermanently(ids: string[]) {
+  return orderAttachmentOperations(() => exclusive(async () => {
+    const attachmentsByNote = new Map(ids.map(id => [id, store.get(id).attachments.filter(attachment => attachment.kind === 'file')]));
+    const result = store.removeMany(ids);
+    const attachmentIds = new Set(result.succeeded.flatMap(id => attachmentsByNote.get(id)!.map(attachment => attachment.id)));
+    try {
+      const pending = await discardDeletedAttachmentCopies(attachmentCopyRoot(), attachmentLibrary, attachmentIds);
+      if (pending) result.warnings!.push('部分未修改的附件副本仍在占用或暂时无法删除，随手记会在后续清理时重试。');
+    } catch {
+      result.warnings!.push('暂时无法检查已删除记录的附件副本，随手记会在后续清理时重试。');
+    }
+    return result;
+  }));
 }
 async function dailyBackup() {
   const directory = path.join(dataDir, '自动备份'); await fsp.mkdir(directory, { recursive: true });
@@ -111,17 +138,20 @@ const methods: Record<string, (...args: any[]) => unknown> = {
   },
   restoreMany:(ids:string[])=>store.restoreMany(ids),undoDelete:(token:string)=>store.undoDelete(token),
   removeMany:async(ids:string[])=>{
-    const unique=store.validateBatch(ids,true);const answer=await dialog.showMessageBox(win!,{type:'warning',title:'永久删除所选记录',message:`永久删除 ${unique.length} 条记录及其附件？`,detail:'此操作无法撤销。',buttons:['取消','永久删除'],defaultId:0,cancelId:0});
-    return answer.response===1?store.removeMany(unique):{succeeded:[],failed:[],cancelled:true};
+    const unique=store.validateBatch(ids,true);const answer=await dialog.showMessageBox(win!,{type:'warning',title:'永久删除所选记录',message:`永久删除 ${unique.length} 条记录及其附件？`,detail:permanentDeleteDetails,buttons:['取消','永久删除'],defaultId:0,cancelId:0});
+    return answer.response===1?removePermanently(unique):{succeeded:[],failed:[],cancelled:true};
   },
   remove: async (id: string) => {
-    const answer = await dialog.showMessageBox(win!, { type: 'warning', title: '永久删除', message: '永久删除这条记录和它的附件？', detail: '此操作无法在回收站中撤销。', buttons: ['取消', '永久删除'], defaultId: 0, cancelId: 0 });
-    if (answer.response === 1) store.remove(id);
+    const answer = await dialog.showMessageBox(win!, { type: 'warning', title: '永久删除', message: '永久删除这条记录和它的附件？', detail: permanentDeleteDetails, buttons: ['取消', '永久删除'], defaultId: 0, cancelId: 0 });
+    if (answer.response !== 1) return { succeeded: [], failed: [], cancelled: true };
+    const result = await removePermanently([id]);
+    if (result.failed.length) throw new Error(result.failed[0].error);
+    return result;
   },
   emptyTrash: async () => {
-    const notes = store.list({ trash: true }); if (!notes.length) return;
-    const answer = await dialog.showMessageBox(win!, { type: 'warning', title: '清空回收站', message: `永久删除回收站中的 ${notes.length} 条记录及附件？`, buttons: ['取消', '清空回收站'], defaultId: 0, cancelId: 0 });
-    if (answer.response === 1) for (const n of notes) store.remove(n.id);
+    const notes = store.list({ trash: true }); if (!notes.length) return { succeeded: [], failed: [] };
+    const answer = await dialog.showMessageBox(win!, { type: 'warning', title: '清空回收站', message: `永久删除回收站中的 ${notes.length} 条记录及附件？`, detail: permanentDeleteDetails, buttons: ['取消', '清空回收站'], defaultId: 0, cancelId: 0 });
+    return answer.response === 1 ? removePermanently(notes.map(note => note.id)) : { succeeded: [], failed: [], cancelled: true };
   },
   pickFiles: async (noteId: string) => {
     const picked = await dialog.showOpenDialog(win!, { title: '添加图片或附件', properties: ['openFile', 'multiSelections'] });
@@ -129,13 +159,59 @@ const methods: Record<string, (...args: any[]) => unknown> = {
   },
   importPaths: (noteId: string, files: string[]) => store.addFiles(noteId, files),
   pasteImage: (noteId: string, bytes: Uint8Array, mime: string) => store.addImage(noteId, bytes, mime),
-  openAttachment: async (id: string) => {
-    const a = store.attachment(id); const file = store.assetPath(a);
-    if (!fs.existsSync(file)) throw new Error('附件文件已丢失，可尝试从备份恢复');
-    if (/\.(exe|com|bat|cmd|ps1|vbs|js|msi|scr|lnk)$/i.test(a.name)) {
-      const answer = await dialog.showMessageBox(win!, { type: 'question', message: `打开可执行附件“${a.name}”？`, buttons: ['取消', '打开'], defaultId: 0, cancelId: 0 }); if (answer.response !== 1) return;
+  openAttachment: (id: string) => orderAttachmentOperations(async () => {
+    if (busy) throw new Error('正在处理数据，请稍候再试');
+    const attachment = store.attachment(id), source = store.assetPath(attachment);
+    if (!fs.existsSync(source)) throw new Error('附件文件已丢失，可尝试从备份恢复');
+    const name = attachment.kind === 'file' ? attachmentFilename(attachment) : attachment.name;
+    const executable = /\.(exe|com|bat|cmd|ps1|vbs|js|msi|scr|lnk|url|hta|reg|jse|vbe|wsf|wsh|pif|cpl|msp|appref-ms|application|appinstaller)$/i;
+    if (executable.test(name) || executable.test(source)) {
+      const answer = await dialog.showMessageBox(win!, { type: 'question', message: `打开可执行附件“${name}”？`, buttons: ['取消', '打开'], defaultId: 0, cancelId: 0 });
+      if (answer.response !== 1) return;
     }
-    const error = await shell.openPath(file); if (error) throw new Error(`无法打开附件：${error}`);
+    let file = source;
+    if (attachment.kind === 'file') {
+      try { file = await prepareAttachmentForOpen(source, name, attachmentCopyRoot(), { attachmentId: id, library: attachmentLibrary }); }
+      catch (error) {
+        if (error instanceof AttachmentOpenPathError) throw error;
+        if (distribution === 'portable') throw new Error('无法在免安装版文件夹创建附件副本。请确认该文件夹可写，或使用附件菜单的「另存为」。');
+        throw new Error('无法准备附件副本，请检查临时文件夹是否可写后重试');
+      }
+    }
+    try {
+      const error = await shell.openPath(file);
+      if (error) throw new Error(error);
+    } catch (error) {
+      if (file === source) throw new Error(`无法打开附件：${error instanceof Error ? error.message : String(error)}`);
+      await discardOpenAttachmentCopy(path.dirname(file));
+      throw new Error(`无法打开“${name}”，请检查 Windows 是否已设置能打开此类文件的默认应用`);
+    }
+  }),
+  showAttachmentMenu: (position: MenuPosition) => popupMenu<AttachmentMenuAction>(position, choose => [
+    { label: '打开临时副本', click: () => choose('open') },
+    { label: '另存为', click: () => choose('saveAs') },
+  ]),
+  saveAttachmentAs: async (id: string) => {
+    const attachment = store.attachment(id);
+    if (attachment.kind !== 'file') throw new Error('此操作仅用于普通文件附件');
+    const source = store.assetPath(attachment);
+    if (!fs.existsSync(source)) throw new Error('附件文件已丢失，可尝试从备份恢复');
+    const name = attachmentFilename(attachment);
+    const picked = process.platform === 'win32'
+      ? await showWindowsAttachmentSaveDialog(win!.getNativeWindowHandle(), name)
+      : await dialog.showSaveDialog(win!, { title: '附件另存为', defaultPath: name, buttonLabel: '保存副本' })
+        .then(result => result.canceled ? null : result.filePath);
+    if (!picked) return null;
+    const destination = path.extname(picked) ? picked : picked + path.extname(name);
+    try { return await saveAttachmentCopy(source, destination, dataDir); }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EACCES' || code === 'EPERM') throw new Error('无法在所选位置保存附件，请选择可写入的文件夹');
+      if (code === 'ENOSPC') throw new Error('所选位置空间不足，请换一个位置后重试');
+      if (code === 'ENOENT') throw new Error('附件或所选文件夹已不存在，请刷新后重试');
+      if (code) throw new Error('无法保存附件，请检查所选位置后重试');
+      throw error;
+    }
   },
   openLink: async (url: string) => { if (!/^https?:\/\//i.test(url)) throw new Error('只支持打开 http 或 https 网页链接'); await shell.openExternal(url); },
   backup: async () => {
@@ -277,7 +353,7 @@ async function start() {
     const localDev = !app.isPackaged && /^https?:\/\/127\.0\.0\.1:5173\//.test(details.url);
     callback({ cancel: /^https?:/i.test(details.url) && !localDev });
   });
-  win.on('close', event => { if (!mayClose) { event.preventDefault(); if (busy) dialog.showMessageBox(win!, { message: '正在备份或恢复，请完成后再关闭。', buttons: ['知道了'] }); else win?.webContents.send('notes:close'); } });
+  win.on('close', event => { if (!mayClose) { event.preventDefault(); if (busy) dialog.showMessageBox(win!, { message: '正在处理数据，请完成后再关闭。', buttons: ['知道了'] }); else win?.webContents.send('notes:close'); } });
   win.once('ready-to-show', () => {
     // Apply bounds after Windows has created its DPI-scaled frame; constructor
     // dimensions can otherwise grow by a few pixels on every restart.
@@ -285,6 +361,13 @@ async function start() {
     if(state.maximized)win?.maximize();win?.show();
   });
   if (!app.isPackaged && process.env.VITE_DEV_SERVER_URL) await win.loadURL(process.env.VITE_DEV_SERVER_URL); else await win.loadFile(path.join(here, '../dist/index.html'));
+  const pruneAttachments = () => {
+    if (busy) return;
+    void pruneOpenAttachmentCopies(attachmentCopyRoot(), Date.now(), owner =>
+      !busy && owner.library === attachmentLibrary && !store.hasAttachment(owner.attachmentId)).catch(() => undefined);
+  };
+  pruneAttachments();
+  setInterval(pruneAttachments, 24 * 60 * 60 * 1000).unref();
   // If the UI cannot start, provide a native exit path instead of trapping the window.
   win.webContents.on('render-process-gone', () => { mayClose = true; dialog.showErrorBox('界面异常', '界面意外关闭。已保存的数据仍在本地，请重新打开随手记。'); win?.close(); });
 }

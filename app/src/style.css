@@ -1166,6 +1166,12 @@ kbd {
   flex-direction:column;
   margin-top:10px
 }
+.attachment-row {
+  display:flex;
+  align-items:center;
+  gap:6px;
+  border-bottom:1px solid #ece5ee
+}
 .attachment-card {
   display:flex;
   align-items:center;
@@ -1173,8 +1179,11 @@ kbd {
   gap:13px;
   padding:14px 0;
   background:none;
-  border-bottom:1px solid #ece5ee;
+  flex:1;
   min-width:0
+}
+.attachment-row .attachment-actions {
+  flex-shrink:0
 }
 .attachment-card:hover {
   background:#f7f2f9

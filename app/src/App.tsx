@@ -7,6 +7,7 @@ import Image from '@tiptap/extension-image';
 import Placeholder from '@tiptap/extension-placeholder';
 import { Plus, Search, FolderOpen, Trash2, Pin, Settings2, ChevronDown, MoreHorizontal, ArrowUpRight, ArrowLeft, ArrowRight, SlidersHorizontal, PanelLeft, PanelTopClose, PanelTopOpen, Paperclip, ImagePlus, Bold, Italic, Heading2, List, ListOrdered, Link, Undo2, Redo2, X, Check, CircleAlert, RotateCcw, Download, Upload, FileText, ArchiveRestore, HardDrive, LoaderCircle, BookOpen, Maximize2, Focus, CheckSquare, ClipboardType, Copy } from 'lucide-react';
 import appMark from '../assets/icon.svg';
+import { attachmentDisplayName, attachmentExtension } from '../electron/attachment-name';
 import type { AppInfo, Attachment, Filter, MenuPosition, Note, NoteDetail, NoteSummary, Overview, RichNode,SortOrder,TextMenuAction,DayExportResult,DayImportPreview } from '../electron/shared';
 import {usePanels,Splitter,LibraryHeightSplitter,LIBRARY_HEADER,rangeSelection} from './layout';
 import {insertPlainText,notePlainText,plainText} from './plain-text';
@@ -107,6 +108,16 @@ export default function App() {
   const listPending=listFilterKey!==filterKey(filterRef.current);
   const notify = (message: string, error = false) => setToast({ message, error });
   const report = (e: unknown) => notify(e instanceof Error ? e.message : String(e), true);
+  async function showAttachmentMenu(attachment: Attachment, position: MenuPosition) {
+    try {
+      const action = await api.showAttachmentMenu(position);
+      if (action === 'open') await api.openAttachment(attachment.id);
+      if (action === 'saveAs') {
+        const saved = await api.saveAttachmentAs(attachment.id);
+        if (saved) notify(saved.renamed ? `已保留同名文件，副本保存为 ${saved.name}` : `已保存 ${saved.name}`);
+      }
+    } catch (error) { report(error); }
+  }
   function clearSelection(){setSelecting(false);setChecked(new Set());anchor.current=null;}
   function toggleSelection(id:string,range=false){if(listPending)return;setSelecting(true);setChecked(previous=>rangeSelection(list.map(n=>n.id),previous,id,anchor.current,range));if(!range||!anchor.current)anchor.current=id;}
   function openContext(event:React.MouseEvent,id:string){event.preventDefault();event.stopPropagation();if(blocked||listPending)return;const ids=selecting&&checked.has(id)?[...checked]:[id];if(selecting&&!checked.has(id))setChecked(new Set([id]));setContext({x:Math.min(event.clientX,window.innerWidth-230),y:Math.min(event.clientY,window.innerHeight-240),ids});}
@@ -397,13 +408,23 @@ export default function App() {
         const nearby=[...oldList.slice(oldIndex+1),...oldList.slice(0,Math.max(0,oldIndex)).reverse()].find(n=>rows.some(r=>r.id===n.id))??rows[0];
         showDetail(nearby?await api.get(nearby.id):null);
       }
-      if(result.failed.length){setSelecting(true);setChecked(new Set(result.failed.map(f=>f.id)));setLayout(p=>({...p,indexHidden:false,focused:false}));notify(`成功 ${result.succeeded.length} 条，失败 ${result.failed.length} 条：${result.failed[0].error}`,true);}
+      const warning = result.warnings?.join(' ');
+      if(result.failed.length){setSelecting(true);setChecked(new Set(result.failed.map(f=>f.id)));setLayout(p=>({...p,indexHidden:false,focused:false}));notify([`成功 ${result.succeeded.length} 条，失败 ${result.failed.length} 条：${result.failed[0].error}`, warning].filter(Boolean).join(' '),true);}
       else clearSelection();
       if(kind!=='delete'&&result.succeeded.length)setUndo(null);
       if(result.undo){setUndo({...result.undo,count:result.succeeded.length});setUndoSeconds(10);}
-      else if(!result.failed.length)notify(`已${kind==='restore'?'恢复':'永久删除'} ${result.succeeded.length} 条记录`);
-      if(result.warnings?.length)notify(result.warnings[0],true);
+      else if(!result.failed.length)notify(warning || `已${kind==='restore'?'恢复':'永久删除'} ${result.succeeded.length} 条记录`, !!warning);
     }catch(e){report(e);}finally{setSwitching(false);}
+  }
+  async function emptyTrash() {
+    await act(async () => {
+      const result = await api.emptyTrash();
+      if (result.cancelled) return;
+      if (!(await api.overview()).trash) setUndo(null);
+      const messages = [...(result.warnings ?? [])];
+      if (result.failed.length) messages.unshift(`已删除 ${result.succeeded.length} 条，失败 ${result.failed.length} 条：${result.failed[0].error}`);
+      if (messages.length) notify(messages.join(' '), true);
+    }, undefined, true);
   }
   async function undoDeletion(){if(!undo||blocked)return;const token=undo.token;await act(async()=>{const result=await api.undoDelete(token);setUndo(null);notify(`已撤销删除，恢复 ${result.succeeded.length} 条记录`);},undefined,true);}
   function contextPin(id:string){void act(async()=>{const target=list.find(n=>n.id===id);if(!target)return;await api.pin(id,!target.pinned);if(current.current?.note.id===id){const next=await api.get(id);current.current=next;setDetail(next);}});}
@@ -535,7 +556,7 @@ export default function App() {
           <div className="index-options"><select aria-label="记录排序" value={sort} disabled={blocked} onChange={e=>setSort(e.target.value as SortOrder)}><option value="updated">最近修改</option><option value="created">最近创建</option><option value="title">标题排序</option></select>{inLibrary&&<button className="header-toggle" aria-pressed={compactLibrary} title={compactLibrary?'恢复顶部标题和常规行距':'缩小顶部标题和记录行距，显示更多记录'} onClick={()=>setLayout(p=>({...p,libraryHeaderHeight:compactLibrary?LIBRARY_HEADER.default:LIBRARY_HEADER.min}))}>{compactLibrary?<PanelTopOpen size={15}/>:<PanelTopClose size={15}/>}<span>{compactLibrary?'舒展视图':'紧凑视图'}</span></button>}<button className="filter-toggle" aria-label={layout.filtersCollapsed?'展开标签筛选':'收起标签筛选'} aria-expanded={!layout.filtersCollapsed} onClick={()=>setLayout(p=>({...p,filtersCollapsed:!p.filtersCollapsed}))}><SlidersHorizontal size={15}/><span>筛选</span></button><button className="multi-toggle" aria-pressed={selecting} disabled={blocked||listPending||!list.length} onClick={()=>{if(selecting)clearSelection();else setSelecting(true);}}><CheckSquare size={15}/>{selecting?'退出多选':'多选'}</button></div>
         </div>
         <div className="collection-filters" hidden={layout.filtersCollapsed} aria-label="标签筛选"><span>标签</span><button disabled={blocked} className={!tag?'chosen':''} onClick={()=>void changeView(trash)}>全部</button>{overview.tags.map(t=><button disabled={blocked} key={t.name} className={tag===t.name?'chosen':''} onClick={()=>void changeView(false,t.name)}>{t.name}<small>{t.count}</small></button>)}{!overview.tags.length&&<span className="filter-empty">在记录中添加标签，即可在这里筛选</span>}</div>
-        {selecting?<div className="selection-bar" aria-label="批量操作"><strong>已选 {checked.size} 条</strong><button disabled={blocked||listPending} onClick={()=>{setChecked(new Set(list.map(n=>n.id)));anchor.current=list[0]?.id??null;}}>全选当前结果</button><button disabled={blocked} onClick={clearSelection}>取消选择</button><div>{trash&&<button disabled={blocked||listPending||!checked.size} onClick={()=>void batchAction('restore',[...checked])}><RotateCcw size={14}/>恢复所选</button>}<button className="danger" disabled={blocked||listPending||!checked.size} onClick={()=>void batchAction(trash?'remove':'delete',[...checked])}><Trash2 size={14}/>{trash?'永久删除所选':'删除所选'}</button></div></div>:trash&&overview.trash>0?<div className="trash-list-actions"><span>恢复后可继续编辑</span><button disabled={blocked} onClick={()=>void act(async()=>{await api.emptyTrash();if(!(await api.overview()).trash)setUndo(null);},undefined,true)}>清空回收站</button></div>:null}
+        {selecting?<div className="selection-bar" aria-label="批量操作"><strong>已选 {checked.size} 条</strong><button disabled={blocked||listPending} onClick={()=>{setChecked(new Set(list.map(n=>n.id)));anchor.current=list[0]?.id??null;}}>全选当前结果</button><button disabled={blocked} onClick={clearSelection}>取消选择</button><div>{trash&&<button disabled={blocked||listPending||!checked.size} onClick={()=>void batchAction('restore',[...checked])}><RotateCcw size={14}/>恢复所选</button>}<button className="danger" disabled={blocked||listPending||!checked.size} onClick={()=>void batchAction(trash?'remove':'delete',[...checked])}><Trash2 size={14}/>{trash?'永久删除所选':'删除所选'}</button></div></div>:trash&&overview.trash>0?<div className="trash-list-actions"><span>恢复后可继续编辑</span><button disabled={blocked} onClick={()=>void emptyTrash()}>清空回收站</button></div>:null}
         <div className="index-columns" aria-hidden="true"><span>序</span><span>记录</span><span>标签</span><span>附件</span><span>{sort==='created'?'创建时间':'修改时间'}</span><span/></div>
         {inLibrary&&<LibraryHeightSplitter heading={libraryHeading} list={listArea} onChange={libraryHeaderHeight=>setLayout(p=>({...p,libraryHeaderHeight}))}/>}
         <div className="note-list" ref={listArea} tabIndex={0} aria-label="记录列表" aria-busy={listPending} onKeyDown={e=>{
@@ -579,7 +600,30 @@ export default function App() {
               {editor?.isActive('image')&&!readOnly&&<div className="image-controls"><span>图片宽度</span>{[280,560,800].map(w=><button key={w} onClick={()=>editor.chain().focus().updateAttributes('image',{width:w}).run()}>{w===280?'小':w===560?'中':'大'}</button>)}<span>Ctrl+C 复制 · 双击放大</span></div>}
             </header>
             <EditorContent editor={editor}/>
-            <section className="attachments-section"><div className="section-label"><h2>随附文件 <span>{files.length||''}</span></h2>{!readOnly&&<button onClick={()=>void pickFiles()}><Plus size={14}/>添加附件</button>}</div>{files.length?<div className="attachment-grid">{files.map(a=><button className="attachment-card" key={a.id} title={`打开 ${a.name}`} onClick={()=>void api.openAttachment(a.id).catch(report)}><FileText size={22}/><span><strong>{a.name}</strong><small>{sizeFor(a.size)} · 已保存副本</small></span><ArrowUpRight size={16}/></button>)}</div>:<p className="attachment-hint">拖入文件或点击添加，副本会随这条记录一起保存。</p>}</section>
+            <section className="attachments-section">
+              <div className="section-label"><h2>随附文件 <span>{files.length||''}</span></h2>{!readOnly&&<button onClick={()=>void pickFiles()}><Plus size={14}/>添加附件</button>}</div>
+              {files.length > 0 && <p className="attachment-hint" id="attachment-open-hint">打开的是临时副本。外部程序的 Ctrl+S 只会保存这份副本。要保留修改，请在外部程序中另存到临时目录之外。</p>}
+              {files.length ? <div className="attachment-grid">{files.map(attachment => {
+                const name = attachmentDisplayName(attachment);
+                const extension = attachmentExtension(name).toUpperCase();
+                return <div className="attachment-row" key={attachment.id}>
+                  <button className="attachment-card" aria-label={`打开附件 ${name}`} aria-describedby="attachment-open-hint" title={`打开 ${name}`} onClick={() => void api.openAttachment(attachment.id).catch(report)}
+                    onContextMenu={event => {
+                      event.preventDefault();
+                      const bounds = event.currentTarget.getBoundingClientRect();
+                      const position = event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : { x: bounds.left, y: bounds.bottom };
+                      void showAttachmentMenu(attachment, position);
+                    }}>
+                    <FileText size={22}/><span><strong>{name}</strong><small>{extension || '文件'} · {sizeFor(attachment.size)}</small></span><ArrowUpRight size={16}/>
+                  </button>
+                  <button type="button" className="icon-button attachment-actions" aria-haspopup="menu" aria-label={`附件操作 ${name}`} aria-describedby="attachment-open-hint" title="附件操作"
+                    onClick={event => {
+                      const bounds = event.currentTarget.getBoundingClientRect();
+                      void showAttachmentMenu(attachment, { x: bounds.left, y: bounds.bottom });
+                    }}><MoreHorizontal size={17}/></button>
+                </div>;
+              })}</div> : <p className="attachment-hint">拖入文件或点击添加，副本会随这条记录一起保存。</p>}
+            </section>
             <div className="page-end"><span>—</span><small>{note.plainText.replace(/\s/g,'').length} 字</small></div>
           </article><aside className="page-details" aria-label="记录信息"><span className="section-overline">关于这条记录</span><dl><div><dt>创建于</dt><dd>{fullDate(note.createdAt)}</dd></div><div><dt>最近修改</dt><dd>{fullDate(note.updatedAt)}</dd></div><div><dt>内容</dt><dd>{note.plainText.replace(/\s/g,'').length} 字 · {detail?.attachments.length??0} 个图片及文件</dd></div></dl><div className="local-note"><HardDrive size={15}/><p>保存在本地<br/><span>记录仅属于你</span></p></div></aside></div></div>
         </>:<div className="document-empty"><span className="section-overline">书写页</span><h2>准备记点什么？</h2><p>从手记库选择一条记录，或新建一页。</p><button onClick={()=>void newNote()} disabled={blocked}>新建记录 <ArrowRight size={16}/></button></div>}

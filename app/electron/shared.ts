@@ -29,6 +29,8 @@ export interface DayImportPreview {
 export interface DayImportResult { added: number; updated: number; skipped: number; keptLocal: number }
 export type Result<T> = { ok: true; data: T } | { ok: false; error: string };
 export type TextMenuAction = 'copyPlain' | 'pastePlain' | 'copyAllPlain';
+export type AttachmentMenuAction = 'open' | 'saveAs';
+export interface SavedAttachment { name: string; renamed: boolean }
 export interface MenuPosition { x: number; y: number }
 export interface ClipboardRevision { sequence: number; owner: bigint | null }
 export interface TextMenuOptions extends MenuPosition { mode: 'context' | 'toolbar'; hasSelection: boolean; hasText: boolean; editable: boolean }
@@ -43,13 +45,15 @@ export interface NotesAPI {
   list(filter: Filter): Promise<NoteSummary[]>; overview(): Promise<Overview>;
   create(): Promise<NoteDetail>; get(id: string): Promise<NoteDetail>; save(input: NoteInput): Promise<Note>;
   pin(id: string, pinned: boolean): Promise<void>; trash(id: string): Promise<void>; restoreNote(id: string): Promise<void>;
-  remove(id: string): Promise<void>; emptyTrash(): Promise<void>;
+  remove(id: string): Promise<BatchResult>; emptyTrash(): Promise<BatchResult>;
   trashMany(ids: string[]): Promise<BatchResult>; restoreMany(ids: string[]): Promise<BatchResult>;
   removeMany(ids: string[]): Promise<BatchResult>; undoDelete(token: string): Promise<BatchResult>;
   pickFiles(noteId: string): Promise<Attachment[]>;
   importPaths(noteId: string, paths: string[]): Promise<Attachment[]>;
   pasteImage(noteId: string, bytes: Uint8Array, mime: string): Promise<Attachment>;
   openAttachment(id: string): Promise<void>; openLink(url: string): Promise<void>;
+  showAttachmentMenu(position: MenuPosition): Promise<AttachmentMenuAction | null>;
+  saveAttachmentAs(id: string): Promise<SavedAttachment | null>;
   backup(): Promise<string | null>; restoreBackup(): Promise<boolean>; exportNotes(id?: string): Promise<string | null>;
   info(): Promise<AppInfo>; openDataDir(): Promise<void>;
   importLegacy(): Promise<boolean>; finishInstallSetup(): Promise<void>;
