@@ -6,6 +6,9 @@ import * as yauzl from 'yauzl';
 import {testRoot} from '../scripts/paths.mjs';
 import {Store} from '../electron/store.js';
 import {exportDocx} from '../electron/docx-export.js';
+import {exportHtml} from '../electron/archive.js';
+import {writeNoteExport} from '../electron/note-export.js';
+import {jpegInfo, orientPixels} from '../electron/jpeg-orientation.js';
 
 async function zipEntries(file:string):Promise<Map<string,Buffer>> {
   return new Promise((resolve,reject)=>yauzl.open(file,{lazyEntries:true},(error,zip)=>{
@@ -79,14 +82,92 @@ test('普通附件遗失时指出缺失文件，不生成假装完整的 Word �
     const note = store.create().note;
     const original = path.join(root, '项目说明.txt');
     await fs.writeFile(original, '样本');
+    store.addFile(note.id, original);
     const file = store.addFile(note.id, original);
     await fs.unlink(store.assetPath(file));
     const out = path.join(root, '导出');
-    await assert.rejects(exportDocx(store, out, note.id), /项目说明\.txt/);
-    assert.ok(!(await fs.readdir(out)).some(n => n.endsWith('.docx')));
+    for (const write of [exportDocx, exportHtml]) {
+      await assert.rejects(writeNoteExport(out, dir => write(store, dir, note.id)), /项目说明\.txt|ENOENT/);
+      assert.deepEqual((await fs.readdir(root)).sort(), ['资料', '项目说明.txt'].sort());
+    }
     assert.equal(await fs.readFile(original, 'utf8'), '样本');
   } finally {
     store.close();
     await fs.rm(root, {recursive:true,force:true});
+  }
+});
+
+test('Word 失败后改用网页导出，只带出仍在正文的图片和普通附件', async () => {
+  await fs.mkdir(testRoot, {recursive:true});
+  const root = await fs.mkdtemp(path.join(testRoot, 'export-privacy-'));
+  const store = new Store(path.join(root, '资料'));
+  try {
+    const note = store.create().note;
+    const file = path.join(root, '说明.txt');
+    await fs.writeFile(file, '附件');
+    const regular = store.addFile(note.id, file);
+    const removed = store.addImage(note.id, Buffer.from('敏感截图'), 'image/png');
+    const visible = store.addImage(note.id, Buffer.from('无法解析'), 'image/png');
+    const picture = (assetId: string) => ({type:'image', attrs:{assetId}});
+    store.save({...note, document:{type:'doc', content:[picture(removed.id), picture(visible.id)]}});
+    store.save({...note, document:{type:'doc', content:[{type:'blockquote', content:[picture(visible.id)]}]}});
+    const base = path.join(root, '导出');
+    await fs.mkdir(base);
+    await fs.writeFile(path.join(base, '用户文件'), '保留');
+    const before = await fs.readdir(root);
+    await assert.rejects(writeNoteExport(base, dir => exportDocx(store, dir, note.id)), /无法读取图片/);
+    assert.deepEqual(await fs.readdir(root), before);
+    for (const id of [note.id, undefined]) {
+      const folder = await writeNoteExport(base, dir => exportHtml(store, dir, id));
+      assert.equal(folder, base + (id ? ' (2)' : ' (3)'));
+      const exported = await fs.readdir(path.join(folder, '附件'));
+      assert.deepEqual(exported.sort(), [regular, visible].map(a => path.basename(a.relativePath)).sort());
+      const html = await fs.readFile(path.join(folder, note.id + '.html'), 'utf8');
+      assert.ok(html.includes(visible.id) && !html.includes(removed.id));
+    }
+    assert.equal(await fs.readFile(path.join(base, '用户文件'), 'utf8'), '保留');
+    assert.equal(await fs.readFile(store.assetPath(removed), 'utf8'), '敏感截图');
+  } finally {
+    store.close();
+    await fs.rm(root, {recursive:true,force:true});
+  }
+});
+
+test('导出写到一半空间不足时清理新文件，并保留原有目录', async () => {
+  await fs.mkdir(testRoot, {recursive:true});
+  const root = await fs.mkdtemp(path.join(testRoot, 'export-full-'));
+  try {
+    const base = path.join(root, '导出');
+    await fs.mkdir(base);
+    await assert.rejects(writeNoteExport(base, async dir => {
+      await fs.writeFile(path.join(dir, '部分文档.docx'), 'partial');
+      throw Object.assign(new Error('no space'), {code:'ENOSPC'});
+    }), {code:'ENOSPC'});
+    assert.deepEqual(await fs.readdir(root), ['导出']);
+    assert.deepEqual(await fs.readdir(base), []);
+  } finally { await fs.rm(root, {recursive:true,force:true}); }
+});
+
+test('EXIF 方向 1–8 对应旋转和镜像，支持两种字节序及损坏的偏移量', () => {
+  // Encoded rows are 123 / 456. Verify actual pixel order, not just the aspect ratio.
+  const expected = ['123456','321654','654321','456123','142536','415263','635241','362514'];
+  const input = Buffer.from(Uint32Array.of(1,2,3,4,5,6).buffer);
+  for (const [i, order] of expected.entries()) {
+    const orientation = i + 1;
+    const pixels = orientPixels(input, 3, 2, orientation);
+    assert.equal(new Uint32Array(pixels.buffer).join(''), order);
+    for (const le of [true, false]) {
+      const jpeg = Buffer.from('ffd8ffe10022457869660000' + (le
+        ? '49492a00080000000100120103000100000000000000'
+        : '4d4d002a000000080001011200030000000100000000') +
+        '00000000ffc0000b080002000301011100ffd9', 'hex');
+      jpeg[le ? 30 : 31] = orientation;
+      const info = jpegInfo(jpeg)!;
+      assert.equal(info.orientation, orientation);
+      assert.equal(jpeg[info.orientationByte], orientation);
+      assert.deepEqual([info.width, info.height], orientation >= 5 ? [2,3] : [3,2]);
+      jpeg.fill(0xff, 16, 20);
+      assert.equal(jpegInfo(jpeg)?.orientation, 1);
+    }
   }
 });

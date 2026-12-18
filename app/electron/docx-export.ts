@@ -1,10 +1,12 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import type { Readable } from 'node:stream';
+import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { ZipFile } from 'yazl';
 import { attachmentFilename, saveAttachmentCopy } from './attachment-files.js';
 import { displayTitle, type Store } from './store.js';
+import { exportAttachments } from './note-export.js';
+import { jpegInfo, orientedPng } from './jpeg-orientation.js';
 import type { Attachment, RichNode } from './shared.js';
 
 const header = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
@@ -19,6 +21,7 @@ const escape = (s: string) => s.replace(/[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10
   .replace(/[&<>"']/g, c => entities[c]);
 
 interface Picture {
+  rotate: boolean;
   source: string;
   name: string;
   media: string;
@@ -46,18 +49,7 @@ function imageSize(b: Buffer, mime: string) {
     if (format === 'VP8L') return { width: 1 + (b.readUInt16LE(21) & 16383), height: 1 + (b.readUInt32LE(21) >>> 14 & 16383) };
     if (format === 'VP8 ') return { width: b.readUInt16LE(26) & 16383, height: b.readUInt16LE(28) & 16383 };
   }
-  if (mime === 'image/jpeg' && b.length > 4 && b.readUInt16BE(0) === 0xffd8) {
-    for (let i = 2; i + 9 < b.length;) {
-      if (b[i++] !== 0xff || b[i] === 0xff) continue;
-      const marker = b[i++];
-      if (marker === 0xd9 || marker === 0xda) break;
-      const size = b.readUInt16BE(i);
-      if (size < 2 || i + size > b.length) break;
-      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker))
-        return { width: b.readUInt16BE(i + 5), height: b.readUInt16BE(i + 3) };
-      i += size;
-    }
-  }
+  if (mime === 'image/jpeg') return jpegInfo(b);
 }
 
 function inline(node: RichNode, state: RenderState): string {
@@ -167,7 +159,15 @@ async function writeDocument(file: string, body: string, state: RenderState) {
     const writing = pipeline(stream, output.createWriteStream());
     // Writer rejects stored entries with a trailing size descriptor. Stream
     // images using DEFLATE so readers can locate the end of each entry.
-    for (const image of images) zip.addFile(image.source, `word/media/${image.media}`, { compressionLevel: 1 });
+    for (const image of images) {
+      const target = `word/media/${image.media}`;
+      if (!image.rotate) zip.addFile(image.source, target, { compressionLevel: 1 });
+      else zip.addReadStreamLazy(target, { compressionLevel: 1 }, done => {
+        fsp.readFile(image.source)
+          .then(bytes => orientedPng(bytes, image.width, image.height))
+          .then(png => done(null, Readable.from(png)), error => done(error, Readable.from([])));
+      });
+    }
     zip.end();
     await writing;
   } catch (error) {
@@ -175,11 +175,6 @@ async function writeDocument(file: string, body: string, state: RenderState) {
     await fsp.unlink(file).catch(() => {});
     throw error;
   }
-}
-
-function collectImageIds(node: RichNode, ids: Set<string>) {
-  if (node.type === 'image') ids.add(String(node.attrs?.assetId));
-  for (const child of node.content ?? []) collectImageIds(child, ids);
 }
 
 async function copyAsset(store: Store, asset: Attachment, folder: string) {
@@ -194,16 +189,13 @@ async function copyAsset(store: Store, asset: Attachment, folder: string) {
 }
 
 export async function exportDocx(store: Store, destination: string, id: string): Promise<string> {
-  const { note, attachments } = store.get(id);
+  const detail = store.get(id);
+  const { note } = detail;
   const folder = path.join(destination, '附件');
   await fsp.mkdir(folder, { recursive: true });
   const state: RenderState = { images: new Map(), links: new Map(), drawingId: 0 };
-  const imageIds = new Set<string>();
-  collectImageIds(note.document, imageIds);
   const files: string[] = [];
-  for (const asset of attachments) {
-    // Images removed from the editor can still be in storage for undo.
-    if (asset.kind === 'image' && !imageIds.has(asset.id)) continue;
+  for (const asset of exportAttachments(detail)) {
     const name = await copyAsset(store, asset, folder);
     if (asset.kind === 'file') {
       files.push(name);
@@ -213,7 +205,9 @@ export async function exportDocx(store: Store, destination: string, id: string):
     const size = imageSize(await fsp.readFile(source), asset.mime);
     if (!size || size.width <= 0 || size.height <= 0) throw new Error(`无法读取图片“${name}”，请检查图片或改用网页导出`);
     const n = state.images.size + 1;
-    state.images.set(asset.id, { ...size, source, name, media: `image${n}.${extensions[asset.mime]}`, rid: `rIdImage${n}` });
+    const rotate = 'orientation' in size && size.orientation !== 1;
+    const ext = rotate ? 'png' : extensions[asset.mime];
+    state.images.set(asset.id, { ...size, source, name, rotate, media: `image${n}.${ext}`, rid: `rIdImage${n}` });
   }
 
   const title = displayTitle(note);

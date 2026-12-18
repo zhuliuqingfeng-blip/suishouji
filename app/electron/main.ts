@@ -9,6 +9,7 @@ import { AttachmentOpenPathError, attachmentFilename, discardDeletedAttachmentCo
 import { showWindowsAttachmentSaveDialog } from './windows-attachment-save-dialog.js';
 import { createBackup, validateBackup, applyRestore, recoverInterruptedRestore, exportHtml } from './archive.js';
 import { exportDocx } from './docx-export.js';
+import { writeNoteExport } from './note-export.js';
 import {buildDaysFile,serializeDaysFile,writeDaysFile,parseDaysFile,planDayImport,dayImportConflict,isLiveDataPath,MAX_DAYS_FILE_BYTES} from './important-days-transfer.js';
 import type {DayFileRecord} from './important-days-transfer.js';
 import type { AttachmentMenuAction, ClipboardRevision, NoteExportFormat, Filter, MenuPosition, NoteInput, TextMenuAction, TextMenuOptions, ImportantDayInput, DayExportResult, DayImportPreview, DayImportResult } from './shared.js';
@@ -248,19 +249,9 @@ const methods: Record<string, (...args: any[]) => unknown> = {
         const parent = await fsp.realpath(picked.filePaths[0]);
         const base = path.join(parent, `随手记导出-${fileStamp()}`);
         if (isLiveDataPath(await fsp.realpath(dataDir), base)) throw new Error('请在随手记的附件和缓存目录外选择导出位置');
-        // Reserve the directory before writing. Two exports can finish in the same second.
-        for (let index = 1; index <= 1000; index++) {
-          const folder = index === 1 ? base : `${base} (${index})`;
-          try { await fsp.mkdir(folder); }
-          catch (error) {
-            if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
-            throw error;
-          }
-          if (format === 'docx' && id) await exportDocx(store, folder, id);
-          else await exportHtml(store, folder, id);
-          return folder;
-        }
-        throw new Error('导出目录重名，请重新选择位置');
+        return await writeNoteExport(base, folder => format === 'docx' && id
+          ? exportDocx(store, folder, id)
+          : exportHtml(store, folder, id));
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code === 'EACCES' || code === 'EPERM') throw new Error('无法写入所选文件夹，请换一个有写入权限的位置');

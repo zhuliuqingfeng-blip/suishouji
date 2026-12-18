@@ -45,15 +45,77 @@ async function finishPicker(cancel = false) {
   }
   throw new Error('没有打开文件夹选择框。' + await page.locator('.toast').allTextContents());
 }
-async function wordXml(dir, name) {
+async function wordPart(dir, name, part) {
   const zip = await openPromise(path.join(dir, name));
   for await (const entry of zip.eachEntry()) {
-    if (entry.fileName === 'word/document.xml') {
+    if (entry.fileName === part) {
       const stream = await zip.openReadStreamPromise(entry);
-      return Buffer.concat(await Array.fromAsync(stream)).toString('utf8');
+      return Buffer.concat(await Array.fromAsync(stream));
     }
   }
-  throw new Error('没有正文');
+  throw new Error('缺少文档内容 ' + part);
+}
+async function wordXml(dir, name) {
+  return (await wordPart(dir, name, 'word/document.xml')).toString('utf8');
+}
+async function checkPortraitAndRollback() {
+  // Left red and right blue must become top red and bottom blue after a 90° clockwise rotation.
+  const jpeg = Buffer.from(await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 80;
+    canvas.height = 48;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = 'red';
+    ctx.fillRect(0, 0, 40, 48);
+    ctx.fillStyle = 'blue';
+    ctx.fillRect(40, 0, 40, 48);
+    return canvas.toDataURL('image/jpeg', 0.98).split(',')[1];
+  }), 'base64');
+  const orientation6 = Buffer.from('ffe1002245786966000049492a0008000000010012010300010000000600000000000000', 'hex');
+  const portrait = Buffer.concat([jpeg.subarray(0, 2), orientation6, jpeg.subarray(2)]);
+  const photo = path.join(root, '竖拍.jpg');
+  await fs.writeFile(photo, portrait);
+  const { id, source } = await page.evaluate(async photo => {
+    const { note } = await window.notes.create();
+    const [image] = await window.notes.importPaths(note.id, [photo]);
+    await window.notes.save({ ...note, title: '竖拍', document: { type: 'doc', content: [
+      { type: 'image', attrs: { assetId: image.id } }
+    ] } });
+    return { id: note.id, source: image.relativePath };
+  }, photo);
+  // The native picker has already been exercised. Simulate Explorer refusing to open the finished export.
+  await app.evaluate(({ dialog, shell }, out) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [out] });
+    shell.openPath = async folder => { globalThis.opened.push(folder); return 'failed'; };
+  }, out);
+  const exportWord = () => page.evaluate(id => window.notes.exportNotes(id, 'docx'), id);
+  await assert.rejects(exportWord(), /已导出，但无法自动打开文件夹/);
+  const folder = await app.evaluate(() => globalThis.opened.at(-1));
+  const name = '随手记-竖拍.docx';
+  const xml = await wordXml(folder, name);
+  assert.match(xml, /<wp:extent cx="457200" cy="762000"/);
+  assert.match(xml, /<a:ext cx="457200" cy="762000"/);
+  const embedded = await wordPart(folder, name, 'word/media/image1.png');
+  const colors = await page.evaluate(async data => {
+    const image = await createImageBitmap(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))]));
+    const ctx = new OffscreenCanvas(48, 80).getContext('2d');
+    ctx.drawImage(image, 0, 0);
+    return [image.width, image.height, ctx.getImageData(24, 10, 1, 1).data[0], ctx.getImageData(24, 70, 1, 1).data[2]];
+  }, embedded.toString('base64'));
+  assert.deepEqual(colors.slice(0, 2), [48, 80]);
+  assert.ok(colors[2] > 230 && colors[3] > 230);
+  assert.deepEqual(await fs.readFile(path.join(folder, '附件', '竖拍.jpg')), portrait);
+  assert.deepEqual(await fs.readFile(path.join(data, source)), portrait);
+  console.log('竖拍 JPEG 内嵌方向、比例和原图通过，打开文件夹失败后成果仍完整', folder);
+  // Drop the compressed scan from this isolated fixture to fail while writing the ZIP.
+  const before = await fs.readdir(out);
+  const scan = portrait.indexOf(Buffer.from([0xff, 0xda]));
+  assert.ok(scan > 0);
+  await fs.writeFile(path.join(data, source), portrait.subarray(0, scan));
+  await assert.rejects(exportWord(), /无法解码照片/);
+  assert.deepEqual(await fs.readdir(out), before);
+  assert.deepEqual(await fs.readFile(path.join(folder, '附件', '竖拍.jpg')), portrait);
+  console.log('生成 DOCX 途中解码失败，未残留附件或半成品');
 }
 try {
   const exe = process.env.NOTES_PACKAGED_EXE;
@@ -150,6 +212,7 @@ try {
     } else assert.equal(await wordXml(folder, '随手记-单条导出测试 · 修改后.docx'), xml);
     console.log('手记库右键导出', format, '通过');
   }
+  await checkPortraitAndRollback();
 } catch (error) {
   if (page && !page.isClosed()) console.error(await page.locator('.toast').allTextContents());
   throw error;
