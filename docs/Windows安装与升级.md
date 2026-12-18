@@ -6,7 +6,7 @@
 
 程序默认位于当前用户Programs目录；首次安装可选择存放位置，选择`E:\soft`这类软件总目录时使用独立的`E:\soft\随手记`，不要求用户手动创建。已经选到“随手记”或“suishouji”目录、或已验证的本软件位置时不再套一层。目录页执行无副作用预览，下一页显示最终程序位置；开始安装时再次验证，正式升级沿用注册的位置并跳过重复的位置选择。资料始终保存在`%LOCALAPPDATA%\随手记`，不带版本后缀。数据库仍为版本3，正文、公农历日子、附件相对路径和提醒状态格式不变。布局及上次记录继续保存在资料目录的Local Storage，窗口设置在`.运行缓存/window-state.json`。
 
-Portable继续使用程序旁的“我的数据”，实例锁、窗口标题和桌面入口与正式版区分。两种版本后续修改各自独立，不隐式同步。
+从 1.10.0 起只维护和发布 Windows x64 安装版。旧 Portable 的“我的数据”保留在原处，仍支持一次性迁移。两份资料后续不会自动同步。
 
 ## 三种安装路径
 
@@ -36,8 +36,8 @@ Portable继续使用程序旁的“我的数据”，实例锁、窗口标题和
 
 ## 构建和实际验收
 
-- `npm run package:all`：构建正式安装包和Portable。
-- `npm run release`：本地归档安装包、Portable、源码及SHA-256清单，不包含个人资料。
+- `npm run package`、`npm run package:installer` 和兼容命令 `npm run package:all` 均只构建正式安装包。
+- `npm run release` 将安装包和 SHA-256 校验文件归档到 `release/packages/`，不访问旧免安装目录。
 - `npm test`：数据、编号、农历、迁移日志、初始化保护、自动迁移完整性及提交前校验回退。
 - `node scripts/package-installer.mjs --location-qa`：生成独立App ID、GUID和快捷方式的当前版验收包。QA包必须传入`MEMO_INSTALL_QA_LOCALAPPDATA`，否则拒绝安装。
 - `npm run test:installer-upgrades`：真实1.8.1到1.8.2升级，以及Portable自动迁移、无标记旧目录、伪造标记和未知文件保护、重复迁移防护、卸载重装、安装中断修复、安装包位于旧目录、旧数据库损坏等场景。兼容的`test:installer`和`test:installer-location`也指向这套隔离验收。
