@@ -30,6 +30,7 @@ export interface DayImportResult { added: number; updated: number; skipped: numb
 export type Result<T> = { ok: true; data: T } | { ok: false; error: string };
 export type TextMenuAction = 'copyPlain' | 'pastePlain' | 'copyAllPlain';
 export type AttachmentMenuAction = 'open' | 'saveAs';
+export type NoteExportFormat = 'html' | 'docx';
 export interface SavedAttachment { name: string; renamed: boolean }
 export interface MenuPosition { x: number; y: number }
 export interface ClipboardRevision { sequence: number; owner: bigint | null }
@@ -54,7 +55,8 @@ export interface NotesAPI {
   openAttachment(id: string): Promise<void>; openLink(url: string): Promise<void>;
   showAttachmentMenu(position: MenuPosition): Promise<AttachmentMenuAction | null>;
   saveAttachmentAs(id: string): Promise<SavedAttachment | null>;
-  backup(): Promise<string | null>; restoreBackup(): Promise<boolean>; exportNotes(id?: string): Promise<string | null>;
+  backup(): Promise<string | null>; restoreBackup(): Promise<boolean>;
+  exportNotes(id?: string, format?: NoteExportFormat): Promise<string | null>;
   info(): Promise<AppInfo>; openDataDir(): Promise<void>;
   importLegacy(): Promise<boolean>; finishInstallSetup(): Promise<void>;
   readClipboardText(): Promise<string>; writeClipboardText(text: string): Promise<void>;

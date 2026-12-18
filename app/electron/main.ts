@@ -8,9 +8,10 @@ import { Store } from './store.js';
 import { AttachmentOpenPathError, attachmentFilename, discardDeletedAttachmentCopies, discardOpenAttachmentCopy, prepareAttachmentForOpen, pruneOpenAttachmentCopies, saveAttachmentCopy } from './attachment-files.js';
 import { showWindowsAttachmentSaveDialog } from './windows-attachment-save-dialog.js';
 import { createBackup, validateBackup, applyRestore, recoverInterruptedRestore, exportHtml } from './archive.js';
+import { exportDocx } from './docx-export.js';
 import {buildDaysFile,serializeDaysFile,writeDaysFile,parseDaysFile,planDayImport,dayImportConflict,isLiveDataPath,MAX_DAYS_FILE_BYTES} from './important-days-transfer.js';
 import type {DayFileRecord} from './important-days-transfer.js';
-import type { AttachmentMenuAction, ClipboardRevision, Filter, MenuPosition, NoteInput, TextMenuAction, TextMenuOptions, ImportantDayInput, DayExportResult, DayImportPreview, DayImportResult } from './shared.js';
+import type { AttachmentMenuAction, ClipboardRevision, NoteExportFormat, Filter, MenuPosition, NoteInput, TextMenuAction, TextMenuOptions, ImportantDayInput, DayExportResult, DayImportPreview, DayImportResult } from './shared.js';
 import { windowsClipboardRevision, writeWindowsClipboardImage } from './windows-image-clipboard.js';
 import { fitWindow,readWindowState,writeWindowState } from './window-state.js';
 import {storageLocation} from './storage-location.js';
@@ -234,10 +235,43 @@ const methods: Record<string, (...args: any[]) => unknown> = {
       } finally { await fsp.rm(backup.stage, { recursive: true, force: true }); }
     });
   },
-  exportNotes: async (id?: string) => {
-    const picked = await dialog.showOpenDialog(win!, { title: '选择导出位置', properties: ['openDirectory', 'createDirectory'] }); if (picked.canceled) return null;
-    const destination = path.join(picked.filePaths[0], `随手记导出-${fileStamp()}`);
-    await exclusive(() => exportHtml(store, destination, id)); await shell.openPath(destination); return destination;
+  exportNotes: async (id?: string, format: NoteExportFormat = 'html') => {
+    if (format !== 'docx' && format !== 'html') throw new Error('请选择 Word 或网页格式');
+    if (format === 'docx' && !id) throw new Error('DOCX 导出目前只支持单条记录');
+    const picked = await dialog.showOpenDialog(win!, {
+      title: format === 'docx' ? '选择 Word 文档和附件的保存位置' : '选择网页和附件的保存位置',
+      buttonLabel: '导出到此处', properties: ['openDirectory', 'createDirectory']
+    });
+    if (picked.canceled || !picked.filePaths[0]) return null;
+    const destination = await exclusive(async () => {
+      try {
+        const parent = await fsp.realpath(picked.filePaths[0]);
+        const base = path.join(parent, `随手记导出-${fileStamp()}`);
+        if (isLiveDataPath(await fsp.realpath(dataDir), base)) throw new Error('请在随手记的附件和缓存目录外选择导出位置');
+        // Reserve the directory before writing. Two exports can finish in the same second.
+        for (let index = 1; index <= 1000; index++) {
+          const folder = index === 1 ? base : `${base} (${index})`;
+          try { await fsp.mkdir(folder); }
+          catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
+            throw error;
+          }
+          if (format === 'docx' && id) await exportDocx(store, folder, id);
+          else await exportHtml(store, folder, id);
+          return folder;
+        }
+        throw new Error('导出目录重名，请重新选择位置');
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'EACCES' || code === 'EPERM') throw new Error('无法写入所选文件夹，请换一个有写入权限的位置');
+        if (code === 'ENOSPC') throw new Error('导出位置空间不足，请换一个位置');
+        if (code === 'ENAMETOOLONG') throw new Error('文件路径过长，请选择层级更浅的文件夹');
+        throw error;
+      }
+    });
+    const openError = await shell.openPath(destination).catch(() => 'failed');
+    if (openError) throw new Error(`已导出，但无法自动打开文件夹。文件保存在 ${destination}`);
+    return destination;
   },
   info: () => ({ dataDir, version: app.getVersion(), lastBackup, backupWarning, distribution, needsSetup:distribution==='installed'&&!fs.existsSync(path.join(dataDir,'.安装引导完成'))&&emptyData(dataDir) }),
   finishInstallSetup: () => { fs.writeFileSync(path.join(dataDir,'.安装引导完成'),'1'); },
@@ -361,6 +395,7 @@ async function start() {
     if(state.maximized)win?.maximize();win?.show();
   });
   if (!app.isPackaged && process.env.VITE_DEV_SERVER_URL) await win.loadURL(process.env.VITE_DEV_SERVER_URL); else await win.loadFile(path.join(here, '../dist/index.html'));
+  if (distribution === 'development') win.setTitle('随手记 · 开发预览（资料独立）');
   const pruneAttachments = () => {
     if (busy) return;
     void pruneOpenAttachmentCopies(attachmentCopyRoot(), Date.now(), owner =>
