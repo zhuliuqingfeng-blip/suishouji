@@ -22,13 +22,19 @@ function exifOrientation(segment: Buffer) {
 
 export function jpegInfo(bytes: Buffer) {
   if (bytes.length < 4 || bytes.readUInt16BE(0) !== 0xffd8) return;
-  let width = 0, height = 0, orientation = 1, orientationByte = -1;
+  let width = 0, height = 0, orientation = 1, orientationByte = -1, complete = false;
   for (let i = 2; i + 3 < bytes.length;) {
     if (bytes[i++] !== 0xff || bytes[i] === 0xff) continue;
     const marker = bytes[i++];
-    if (marker === 0xd9 || marker === 0xda) break;
+    if (marker === 0xd9) break;
     const size = bytes.readUInt16BE(i);
     if (size < 2 || i + size > bytes.length) break;
+    if (marker === 0xda) {
+      // A thumbnail in APP1 can contain its own end marker. Look only
+      // after the primary scan header, allowing metadata after the EOI.
+      complete = size >= 8 && bytes.indexOf(Buffer.from([0xff, 0xd9]), i + size + 1) >= 0;
+      break;
+    }
     if (marker === 0xe1 && orientationByte < 0) {
       const tag = exifOrientation(bytes.subarray(i + 2, i + size));
       if (tag) { orientation = tag.orientation; orientationByte = i + 2 + tag.byte; }
@@ -40,7 +46,7 @@ export function jpegInfo(bytes: Buffer) {
     i += size;
   }
   if (!width || !height) return;
-  return { width: orientation >= 5 ? height : width, height: orientation >= 5 ? width : height, orientation, orientationByte };
+  return { width: orientation >= 5 ? height : width, height: orientation >= 5 ? width : height, orientation, orientationByte, complete };
 }
 
 // Work in whole BGRA pixels. Orientations 5–8 transpose the axes.
@@ -65,7 +71,7 @@ export function orientPixels(bitmap: Buffer, width: number, height: number, orie
 // the tag first so a decoder honoring EXIF cannot apply the rotation twice.
 export async function orientedPng(bytes: Buffer, width: number, height: number) {
   const info = jpegInfo(bytes);
-  if (!info || info.orientation < 2 || info.width !== width || info.height !== height ||
+  if (!info?.complete || info.orientation < 2 || info.width !== width || info.height !== height ||
       width * height > 64_000_000) throw new Error('照片尺寸不支持或文件已变化，请检查图片或改用网页导出');
   bytes[info.orientationByte] = 1;
   const { nativeImage } = await import('electron');

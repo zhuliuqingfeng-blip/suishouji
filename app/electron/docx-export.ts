@@ -2,6 +2,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { crc32 } from 'node:zlib';
 import { ZipFile } from 'yazl';
 import { attachmentFilename, saveAttachmentCopy } from './attachment-files.js';
 import { displayTitle, type Store } from './store.js';
@@ -36,20 +37,43 @@ interface RenderState {
   drawingId: number;
 }
 
+// Decoders can recover partial pixels from truncated images. Require the
+// actual PNG payload and end chunk, including the data checksums.
+function completePng(bytes: Buffer) {
+  if (bytes.length < 33 || bytes.toString('hex', 0, 8) !== '89504e470d0a1a0a' ||
+      bytes.readUInt32BE(8) !== 13 || bytes.toString('latin1', 12, 16) !== 'IHDR') return false;
+  let data = false;
+  for (let at = 8; at + 12 <= bytes.length;) {
+    const length = bytes.readUInt32BE(at);
+    const end = at + 8 + length;
+    if (end + 4 > bytes.length) return false;
+    const type = bytes.toString('latin1', at + 4, at + 8);
+    if ((type === 'IHDR' || type === 'IDAT' || type === 'IEND') &&
+        crc32(bytes.subarray(at + 4, end)) !== bytes.readUInt32BE(end)) return false;
+    if (type === 'IDAT' && length) data = true;
+    if (type === 'IEND') return data && length === 0;
+    at = end + 4;
+  }
+  return false;
+}
+
 function imageSize(b: Buffer, mime: string) {
-  if (mime === 'image/png' && b.length >= 24 && b.readUInt32BE(0) === 0x89504e47)
+  if (mime === 'image/png' && completePng(b))
     return { width: b.readUInt32BE(16), height: b.readUInt32BE(20) };
-  if (mime === 'image/gif' && b.length >= 10 && b.toString('ascii', 0, 3) === 'GIF')
+  if (mime === 'image/gif' && b.length >= 14 && b.toString('ascii', 0, 3) === 'GIF' && b.lastIndexOf(0x3b) >= 13)
     return { width: b.readUInt16LE(6), height: b.readUInt16LE(8) };
-  if (mime === 'image/bmp' && b.length >= 26 && b.toString('ascii', 0, 2) === 'BM')
+  if (mime === 'image/bmp' && b.length >= 26 && b.toString('ascii', 0, 2) === 'BM' && b.readUInt32LE(2) <= b.length)
     return { width: b.readInt32LE(18), height: Math.abs(b.readInt32LE(22)) };
-  if (mime === 'image/webp' && b.length >= 30 && b.toString('ascii', 8, 12) === 'WEBP') {
+  if (mime === 'image/webp' && b.length >= 30 && b.toString('ascii', 8, 12) === 'WEBP' && b.readUInt32LE(4) + 8 <= b.length) {
     const format = b.toString('ascii', 12, 16);
     if (format === 'VP8X') return { width: 1 + b.readUIntLE(24, 3), height: 1 + b.readUIntLE(27, 3) };
     if (format === 'VP8L') return { width: 1 + (b.readUInt16LE(21) & 16383), height: 1 + (b.readUInt32LE(21) >>> 14 & 16383) };
     if (format === 'VP8 ') return { width: b.readUInt16LE(26) & 16383, height: b.readUInt16LE(28) & 16383 };
   }
-  if (mime === 'image/jpeg') return jpegInfo(b);
+  if (mime === 'image/jpeg') {
+    const info = jpegInfo(b);
+    if (info?.complete) return info;
+  }
 }
 
 function inline(node: RichNode, state: RenderState): string {
@@ -188,9 +212,21 @@ async function copyAsset(store: Store, asset: Attachment, folder: string) {
   }
 }
 
-export async function exportDocx(store: Store, destination: string, id: string): Promise<string> {
+function wordFilename(finalFolder: string, title: string) {
+  // Count UTF-16 units in the published path. Leave headroom below MAX_PATH
+  // for Word's lock file. The staging directory has a different length.
+  const budget = Math.min(80, 255 - path.join(path.resolve(finalFolder), '随手记-.docx').length);
+  if (budget < 1) throw new Error('Word 文档路径过长，请选择层级更浅的文件夹');
+  const stem = title.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, budget).replace(/[\uD800-\uDBFF]$/, '').replace(/[. ]+$/, '');
+  return `随手记-${stem || '未命名记录'.slice(0, budget)}.docx`;
+}
+
+export async function exportDocx(store: Store, destination: string, id: string,
+  decodeImage: (bytes: Buffer) => Promise<boolean>, finalFolder = destination): Promise<string> {
   const detail = store.get(id);
   const { note } = detail;
+  const title = displayTitle(note);
+  const file = path.join(destination, wordFilename(finalFolder, title));
   const folder = path.join(destination, '附件');
   await fsp.mkdir(folder, { recursive: true });
   const state: RenderState = { images: new Map(), links: new Map(), drawingId: 0 };
@@ -202,15 +238,19 @@ export async function exportDocx(store: Store, destination: string, id: string):
       continue;
     }
     const source = path.join(folder, name);
-    const size = imageSize(await fsp.readFile(source), asset.mime);
-    if (!size || size.width <= 0 || size.height <= 0) throw new Error(`无法读取图片“${name}”，请检查图片或改用网页导出`);
+    const bytes = await fsp.readFile(source);
+    const size = imageSize(bytes, asset.mime);
+    if (!size || size.width <= 0 || size.height <= 0 || bytes.length !== asset.size)
+      throw new Error(`无法读取图片“${name}”，文件可能不完整，请检查原图或改用网页导出`);
     const n = state.images.size + 1;
     const rotate = 'orientation' in size && size.orientation !== 1;
+    // Rotated JPEGs are already decoded by orientedPng while writing the ZIP.
+    if (!rotate && !await decodeImage(bytes))
+      throw new Error(`无法解码图片“${name}”，请检查原图或改用网页导出`);
     const ext = rotate ? 'png' : extensions[asset.mime];
     state.images.set(asset.id, { ...size, source, name, rotate, media: `image${n}.${ext}`, rid: `rIdImage${n}` });
   }
 
-  const title = displayTitle(note);
   const body = [
     paragraph(inline({ text: title }, state), 'Title'),
     note.tags.length ? paragraph(inline({ text: `标签：${note.tags.join('、')}` }, state)) : '',
@@ -218,8 +258,6 @@ export async function exportDocx(store: Store, destination: string, id: string):
     files.length ? paragraph(inline({ text: '随附文件' }, state), 'Heading2') : '',
     ...files.map(name => paragraph(inline({ text: name }, state)))
   ].join('');
-  const stem = title.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 80).replace(/[\uD800-\uDBFF]$/, '').replace(/[. ]+$/, '');
-  const file = path.join(destination, `随手记-${stem || '未命名记录'}.docx`);
   await writeDocument(file, body, state);
   return file;
 }

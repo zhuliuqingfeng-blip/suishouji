@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, protocol, net, shell, screen, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, MessageChannelMain, protocol, net, shell, screen, type MenuItemConstructorOptions } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -42,6 +42,24 @@ const lock = app.requestSingleInstanceLock(); if (!lock) {if(maintenance)app.exi
 app.on('second-instance', () => { win?.show(); if (win?.isMinimized()) win.restore(); win?.focus(); });
 function dateStamp() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; }
 function fileStamp() { return `${dateStamp()}-${new Date().toTimeString().slice(0,8).replaceAll(':','')}`; }
+// Chromium decodes all five supported formats. Keep file paths in the main
+// process and accept only a single response on a private, per-image port.
+async function decodeExportImage(bytes: Buffer): Promise<boolean> {
+  const { port1, port2 } = new MessageChannelMain();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await new Promise<boolean>((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('图片解码超时，请重试')), 30000);
+      port1.once('message', event => resolve(event.data === true));
+      port1.once('close', () => reject(new Error('图片解码中断，请重试')));
+      port1.start();
+      win!.webContents.postMessage('notes:decode-export-image', bytes, [port2]);
+    });
+  } finally {
+    clearTimeout(timer);
+    port1.close();
+  }
+}
 function attachmentCopyRoot() {
   return distribution === 'portable' ? path.dirname(app.getPath('exe')) : app.getPath('temp');
 }
@@ -249,8 +267,8 @@ const methods: Record<string, (...args: any[]) => unknown> = {
         const parent = await fsp.realpath(picked.filePaths[0]);
         const base = path.join(parent, `随手记导出-${fileStamp()}`);
         if (isLiveDataPath(await fsp.realpath(dataDir), base)) throw new Error('请在随手记的附件和缓存目录外选择导出位置');
-        return await writeNoteExport(base, folder => format === 'docx' && id
-          ? exportDocx(store, folder, id)
+        return await writeNoteExport(base, (folder, finalFolder) => format === 'docx' && id
+          ? exportDocx(store, folder, id, decodeExportImage, finalFolder)
           : exportHtml(store, folder, id));
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { crc32 } from 'node:zlib';
 import { setTimeout as wait } from 'node:timers/promises';
 import { _electron as electron } from 'playwright';
 import electronPath from 'electron';
@@ -107,15 +108,101 @@ async function checkPortraitAndRollback() {
   assert.deepEqual(await fs.readFile(path.join(folder, '附件', '竖拍.jpg')), portrait);
   assert.deepEqual(await fs.readFile(path.join(data, source)), portrait);
   console.log('竖拍 JPEG 内嵌方向、比例和原图通过，打开文件夹失败后成果仍完整', folder);
-  // Drop the compressed scan from this isolated fixture to fail while writing the ZIP.
+  // Keep the EXIF and dimensions but truncate this isolated fixture.
   const before = await fs.readdir(out);
   const scan = portrait.indexOf(Buffer.from([0xff, 0xda]));
   assert.ok(scan > 0);
   await fs.writeFile(path.join(data, source), portrait.subarray(0, scan));
+  await assert.rejects(exportWord(), /无法读取图片.*竖拍/);
+  assert.deepEqual(await fs.readdir(out), before);
+  // Also exercise the late failure inside the ZIP writer, past preflight.
+  await fs.writeFile(path.join(data, source), invalidPrecision(portrait));
   await assert.rejects(exportWord(), /无法解码照片/);
   assert.deepEqual(await fs.readdir(out), before);
   assert.deepEqual(await fs.readFile(path.join(folder, '附件', '竖拍.jpg')), portrait);
-  console.log('生成 DOCX 途中解码失败，未残留附件或半成品');
+  console.log('竖拍图片截断或写入 DOCX 途中解码失败，未残留附件或半成品');
+  await checkImageValidation(jpeg);
+}
+
+function invalidPrecision(jpeg) {
+  const damaged = Buffer.from(jpeg);
+  const sof = damaged.indexOf(Buffer.from([0xff, 0xc0]));
+  assert.ok(sof > 0);
+  damaged[sof + 4] = 0; // Unsupported precision, SOF dimensions and EOI intact.
+  return damaged;
+}
+
+async function checkImageValidation(jpeg) {
+  const imageNote = async (name, bytes) => {
+    const source = path.join(root, name);
+    await fs.writeFile(source, bytes);
+    return page.evaluate(async source => {
+      const { note } = await window.notes.create();
+      const [image] = await window.notes.importPaths(note.id, [source]);
+      await window.notes.save({ ...note, title: '图片检查', document: { type: 'doc', content: [
+        { type: 'image', attrs: { assetId: image.id } }
+      ] } });
+      return note.id;
+    }, source);
+  };
+  const write = id => page.evaluate(id => window.notes.exportNotes(id, 'docx'), id);
+  await app.evaluate(({ shell }) => { shell.openPath = async folder => { globalThis.opened.push(folder); return ''; }; });
+  const valid = await fs.readFile(png);
+  const damaged = Buffer.from(valid);
+  const start = damaged.indexOf('IDAT');
+  assert.ok(start > 4);
+  const end = start + 4 + damaged.readUInt32BE(start - 4);
+  // Invalid zlib data with valid chunk length, CRC and IEND. Only a real
+  // pixel decode can catch this, not a size or checksum comparison.
+  damaged.fill(0, start + 4, end);
+  damaged.writeUInt32BE(crc32(damaged.subarray(start, end)), end);
+  const before = await fs.readdir(out);
+  for (const [name, bytes, expected] of [
+    ['截断.png', valid.subarray(0, start + 5), /无法读取图片.*截断\.png/],
+    ['截断.jpg', jpeg.subarray(0, -4), /无法读取图片.*截断\.jpg/],
+    ['损坏.png', damaged, /无法解码图片.*损坏\.png/],
+    ['损坏.jpg', invalidPrecision(jpeg), /无法解码图片.*损坏\.jpg/],
+  ]) {
+    await assert.rejects(write(await imageNote(name, bytes)), expected);
+    assert.deepEqual(await fs.readdir(out), before);
+  }
+  console.log('普通 JPEG、PNG 截断及解码失败均明确报错，无残留');
+  const webp = Buffer.from(await page.evaluate(() => document.createElement('canvas').toDataURL('image/webp').split(',')[1]), 'base64');
+  const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
+  const bmp = Buffer.from('424d3a000000000000003600000028000000010000000100000001001800000000000400000000000000000000000000000000000000ff000000', 'hex');
+  for (const [ext, bytes] of [['jpg', jpeg], ['png', valid], ['webp', webp], ['gif', gif], ['bmp', bmp]]) {
+    const folder = await write(await imageNote('正常.' + ext, bytes));
+    assert.deepEqual(await wordPart(folder, '随手记-图片检查.docx', 'word/media/image1.' + ext), bytes);
+  }
+  console.log('JPEG、PNG、WebP、GIF、BMP 均可解码并按原内容嵌入');
+}
+
+async function checkWordPath() {
+  const title = '中文标题📷'.repeat(18);
+  const id = await page.evaluate(async title => {
+    const {note} = await window.notes.create();
+    await window.notes.save({...note, title});
+    return note.id;
+  }, title);
+  const exportTo = async length => {
+    const parent = path.join(root, '深'.repeat(length - root.length - 1));
+    await fs.mkdir(parent);
+    await app.evaluate(({dialog}, parent) => {
+      dialog.showOpenDialog = async () => ({ canceled:false, filePaths:[parent] });
+    }, parent);
+    return parent;
+  };
+  const write = () => page.evaluate(id => window.notes.exportNotes(id, 'docx'), id);
+  const parent = await exportTo(160);
+  const folder = await write();
+  assert.equal(path.dirname(folder), parent);
+  const name = (await fs.readdir(folder)).find(n => n.endsWith('.docx'));
+  assert.ok(name && !name.includes('�') && path.join(folder, name).length <= 255);
+  assert.ok((await wordXml(folder, name)).includes(title));
+  const tooDeep = await exportTo(223);
+  await assert.rejects(write(), /路径过长.*更浅/);
+  assert.deepEqual(await fs.readdir(tooDeep), []);
+  console.log('长路径自动缩短文件名，正文标题完整，目录过深时无残留', path.join(folder, name).length);
 }
 try {
   const exe = process.env.NOTES_PACKAGED_EXE;
@@ -213,6 +300,7 @@ try {
     console.log('手记库右键导出', format, '通过');
   }
   await checkPortraitAndRollback();
+  await checkWordPath();
 } catch (error) {
   if (page && !page.isClosed()) console.error(await page.locator('.toast').allTextContents());
   throw error;

@@ -10,6 +10,10 @@ import {exportHtml} from '../electron/archive.js';
 import {writeNoteExport} from '../electron/note-export.js';
 import {jpegInfo, orientPixels} from '../electron/jpeg-orientation.js';
 
+const samplePng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+// Node tests use a known pixel fixture. The Electron suite exercises Chromium's decoder.
+const decodeFixture = async (bytes: Buffer) => bytes.equals(samplePng);
+
 async function zipEntries(file:string):Promise<Map<string,Buffer>> {
   return new Promise((resolve,reject)=>yauzl.open(file,{lazyEntries:true},(error,zip)=>{
     if(error||!zip){reject(error??new Error('无法打开 DOCX'));return;}
@@ -30,10 +34,10 @@ async function zipEntries(file:string):Promise<Map<string,Buffer>> {
 test('单条记录 DOCX 导出包含格式正文、图片和原名附件',async()=>{
   await fs.mkdir(testRoot,{recursive:true}); const root=await fs.mkdtemp(path.join(testRoot,'docx-')); const store=new Store(path.join(root,'资料'));
   try {
-    const note=store.create().note; const image=store.addImage(note.id,new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')),'image/png');
+    const note=store.create().note; const image=store.addImage(note.id,samplePng,'image/png');
     const source=path.join(root,'会议 记录(最终).txt'); await fs.writeFile(source,'附件内容'); const file=store.addFile(note.id,source);
     store.save({...note,title:'导出测试',tags:['工作'],document:{type:'doc',content:[{type:'paragraph',content:[{type:'text',text:'正文内容',marks:[{type:'bold'}]}]},{type:'image',attrs:{assetId:image.id}},{type:'paragraph',content:[{type:'text',text:'之后的文字'}]}]}});
-    const destination=path.join(root,'导出'); const docx=await exportDocx(store,destination,note.id); const entries=await zipEntries(docx);
+    const destination=path.join(root,'导出'); const docx=await exportDocx(store,destination,note.id,decodeFixture); const entries=await zipEntries(docx);
     assert.match(path.basename(docx),/^随手记-导出测试\.docx$/); assert.ok(entries.has('word/document.xml')); assert.ok(entries.has('word/media/image1.png'));
     const document=entries.get('word/document.xml')!.toString('utf8'); assert.match(document,/正文内容/); assert.match(document,/r:embed="rIdImage1"/);
     assert.match(document, /<w:b\/>/);
@@ -58,7 +62,7 @@ test('系统临时目录不可用时仍可导出，已移除的图片不会被�
     ]}});
     for (const key of keys) process.env[key] = path.join(root, '不存在', 'temp');
     const folder = path.join(root, '导出');
-    const file = await exportDocx(store, folder, note.id);
+    const file = await exportDocx(store, folder, note.id, decodeFixture);
     const entries = await zipEntries(file);
     assert.match(entries.get('word/document.xml')!.toString(), /正文 &amp; &lt;内容&gt;/);
     assert.match(entries.get('word/_rels/document.xml.rels')!.toString(), /x=1&amp;y=2/);
@@ -87,7 +91,7 @@ test('普通附件遗失时指出缺失文件，不生成假装完整的 Word �
     await fs.unlink(store.assetPath(file));
     const out = path.join(root, '导出');
     for (const write of [exportDocx, exportHtml]) {
-      await assert.rejects(writeNoteExport(out, dir => write(store, dir, note.id)), /项目说明\.txt|ENOENT/);
+      await assert.rejects(writeNoteExport(out, dir => write(store, dir, note.id, decodeFixture)), /项目说明\.txt|ENOENT/);
       assert.deepEqual((await fs.readdir(root)).sort(), ['资料', '项目说明.txt'].sort());
     }
     assert.equal(await fs.readFile(original, 'utf8'), '样本');
@@ -115,7 +119,7 @@ test('Word 失败后改用网页导出，只带出仍在正文的图片和普通
     await fs.mkdir(base);
     await fs.writeFile(path.join(base, '用户文件'), '保留');
     const before = await fs.readdir(root);
-    await assert.rejects(writeNoteExport(base, dir => exportDocx(store, dir, note.id)), /无法读取图片/);
+    await assert.rejects(writeNoteExport(base, dir => exportDocx(store, dir, note.id, decodeFixture)), /无法读取图片/);
     assert.deepEqual(await fs.readdir(root), before);
     for (const id of [note.id, undefined]) {
       const folder = await writeNoteExport(base, dir => exportHtml(store, dir, id));
@@ -127,6 +131,68 @@ test('Word 失败后改用网页导出，只带出仍在正文的图片和普通
     }
     assert.equal(await fs.readFile(path.join(base, '用户文件'), 'utf8'), '保留');
     assert.equal(await fs.readFile(store.assetPath(removed), 'utf8'), '敏感截图');
+  } finally {
+    store.close();
+    await fs.rm(root, {recursive:true,force:true});
+  }
+});
+
+test('截断的 PNG 和 JPEG、数据校验损坏、像素解码失败都不会发布 DOCX', async () => {
+  await fs.mkdir(testRoot, {recursive:true});
+  const root = await fs.mkdtemp(path.join(testRoot, 'export-damaged-'));
+  const store = new Store(path.join(root, '资料'));
+  try {
+    const broken = Buffer.from(samplePng);
+    broken[43] ^= 1;
+    const cases = [
+      { bytes: samplePng.subarray(0, 45), mime: 'image/png', error: /无法读取图片/ },
+      { bytes: broken, mime: 'image/png', error: /无法读取图片/ },
+      { bytes: Buffer.from('ffd8ffc0000b080002000301011100ffda0008010100003f00abcd', 'hex'), mime: 'image/jpeg', error: /无法读取图片/ },
+      { bytes: samplePng, mime: 'image/png', error: /无法解码图片/ }
+    ];
+    let calls = 0;
+    for (const {bytes, mime, error} of cases) {
+      const note = store.create().note;
+      const image = store.addImage(note.id, bytes, mime);
+      store.save({...note, document:{type:'doc', content:[{type:'image', attrs:{assetId:image.id}}]}});
+      await assert.rejects(writeNoteExport(path.join(root, '导出'), (stage, folder) =>
+        exportDocx(store, stage, note.id, async () => { calls++; return false; }, folder)), error);
+      assert.deepEqual(await fs.readdir(root), ['资料']);
+      assert.deepEqual(await fs.readFile(store.assetPath(image)), bytes);
+    }
+    assert.equal(calls, 1);
+  } finally {
+    store.close();
+    await fs.rm(root, {recursive:true,force:true});
+  }
+});
+
+test('Word 按发布目录和重名后缀缩短文件名，保留原始标题及已有文件', async () => {
+  await fs.mkdir(testRoot, {recursive:true});
+  const root = await fs.mkdtemp(path.join(testRoot, 'word-path-'));
+  const store = new Store(path.join(root, '资料'));
+  try {
+    const note = store.create().note;
+    const parent = path.join(root, '深'.repeat(160 - root.length - 1));
+    const base = path.join(parent, '随手记导出-2026-12-18-120016');
+    await fs.mkdir(base, {recursive:true});
+    const budget = 255 - path.join(base + ' (2)', '随手记-.docx').length;
+    const title = '项'.repeat(budget - 1) + '📖' + '目'.repeat(50);
+    store.save({...note, title});
+    const write = (stage: string, folder: string) => exportDocx(store, stage, note.id, decodeFixture, folder);
+    const folder = await writeNoteExport(base, write);
+    assert.equal(folder, base + ' (2)');
+    const name = (await fs.readdir(folder)).find(n => n.endsWith('.docx'))!;
+    assert.equal(name, '随手记-' + '项'.repeat(budget - 1) + '.docx');
+    assert.ok(path.join(folder, name).length <= 255);
+    const entries = await zipEntries(path.join(folder, name));
+    assert.ok(entries.get('word/document.xml')!.toString().includes(title));
+    assert.equal(store.get(note.id).note.title, title);
+    assert.deepEqual(await fs.readdir(base), []);
+    const tooDeep = path.join(parent, '深'.repeat(62));
+    await fs.mkdir(tooDeep);
+    await assert.rejects(writeNoteExport(path.join(tooDeep, path.basename(base)), write), /Word 文档路径过长/);
+    assert.deepEqual(await fs.readdir(tooDeep), []);
   } finally {
     store.close();
     await fs.rm(root, {recursive:true,force:true});
