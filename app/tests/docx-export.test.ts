@@ -90,8 +90,11 @@ test('普通附件遗失时指出缺失文件，不生成假装完整的 Word �
     const file = store.addFile(note.id, original);
     await fs.unlink(store.assetPath(file));
     const out = path.join(root, '导出');
-    for (const write of [exportDocx, exportHtml]) {
-      await assert.rejects(writeNoteExport(out, dir => write(store, dir, note.id, decodeFixture)), /项目说明\.txt|ENOENT/);
+    for (const write of [
+      (dir: string) => exportDocx(store, dir, note.id, decodeFixture),
+      (dir: string) => exportHtml(store, dir, note.id)
+    ]) {
+      await assert.rejects(writeNoteExport(out, write), /项目说明\.txt|ENOENT/);
       assert.deepEqual((await fs.readdir(root)).sort(), ['资料', '项目说明.txt'].sort());
     }
     assert.equal(await fs.readFile(original, 'utf8'), '样本');
@@ -197,6 +200,74 @@ test('Word 按发布目录和重名后缀缩短文件名，保留原始标题及
     store.close();
     await fs.rm(root, {recursive:true,force:true});
   }
+});
+
+test('Excel 附件按最终路径检查 218 和 219，重名后缀计入且不改原名', async t => {
+  await fs.mkdir(testRoot, {recursive:true});
+  const root = await fs.mkdtemp(path.join(testRoot, 'excel-export-'));
+  const store = new Store(path.join(root, '资料'));
+  t.after(async () => { store.close(); await fs.rm(root, {recursive:true,force:true}); });
+  const note = store.create().note;
+  const name = '项目预算 (最终版).XLSX';
+  const source = path.join(root, name);
+  await fs.writeFile(source, '第一份');
+  const original = store.addFile(note.id, source);
+  const write = (stage: string, folder: string) => exportDocx(store, stage, note.id, decodeFixture, folder);
+  const baseFor = (limit: number) => {
+    const folder = '随手记导出-2026-12-18-120016';
+    const extra = limit - path.join(root, folder, '附件', name).length;
+    return path.join(root, 'x'.repeat(extra - 1), folder);
+  };
+  const base = baseFor(218);
+  await fs.mkdir(path.dirname(base));
+  const exported = await writeNoteExport(base, write);
+  const output = path.join(exported, '附件', name);
+  assert.equal(output.length, 218);
+  assert.equal(await fs.readFile(output, 'utf8'), '第一份');
+  const tooLong = baseFor(219);
+  await fs.mkdir(path.dirname(tooLong));
+  const message = /Excel.*218.*更浅/;
+  await assert.rejects(writeNoteExport(tooLong, write), message);
+  assert.deepEqual(await fs.readdir(path.dirname(tooLong)), []);
+  // The existing export forces the folder suffix " (2)".
+  await assert.rejects(writeNoteExport(base, write), message);
+  assert.deepEqual(await fs.readdir(path.dirname(base)), [path.basename(base)]);
+  assert.equal(await fs.readFile(output, 'utf8'), '第一份');
+  await fs.writeFile(source, '第二份');
+  store.addFile(note.id, source);
+  // A duplicate attachment, not the directory, now needs the four extra units.
+  const duplicate = baseFor(215);
+  await fs.mkdir(path.dirname(duplicate));
+  await assert.rejects(writeNoteExport(duplicate, write), message);
+  assert.deepEqual(await fs.readdir(path.dirname(duplicate)), []);
+  const shorter = baseFor(214);
+  await fs.mkdir(path.dirname(shorter));
+  const retry = await writeNoteExport(shorter, write);
+  const second = path.join(retry, '附件', '项目预算 (最终版) (2).XLSX');
+  assert.equal(second.length, 218);
+  assert.equal(await fs.readFile(second, 'utf8'), '第二份');
+  assert.equal(await fs.readFile(store.assetPath(original), 'utf8'), '第一份');
+});
+
+test('网页导出按实际 Excel 文件路径检查，非表格附件不受 218 限制', async t => {
+  await fs.mkdir(testRoot, {recursive:true});
+  const root = await fs.mkdtemp(path.join(testRoot, 'excel-html-'));
+  const store = new Store(path.join(root, '资料'));
+  t.after(async () => { store.close(); await fs.rm(root, {recursive:true,force:true}); });
+  const note = store.create().note;
+  const base = path.join(root, 'x'.repeat(160 - root.length - 1), '随手记导出-2026-12-18-120016');
+  await fs.mkdir(path.dirname(base));
+  const write = (stage: string, folder: string) => exportHtml(store, stage, note.id, folder);
+  const pdf = path.join(root, '说明.pdf');
+  await fs.writeFile(pdf, '说明');
+  store.addFile(note.id, pdf);
+  const excel = path.join(root, '预算.xlsm');
+  await fs.writeFile(excel, '表格');
+  store.addFile(note.id, excel);
+  await assert.rejects(writeNoteExport(base, write), /Excel.*预算\.xlsm.*218/);
+  assert.deepEqual(await fs.readdir(path.dirname(base)), []);
+  const retry = await writeNoteExport(path.join(root, '较短位置'), write);
+  assert.equal((await fs.readdir(path.join(retry, '附件'))).length, 2);
 });
 
 test('导出写到一半空间不足时清理新文件，并保留原有目录', async () => {

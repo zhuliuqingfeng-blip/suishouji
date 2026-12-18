@@ -199,6 +199,25 @@ async function checkWordPath() {
   const name = (await fs.readdir(folder)).find(n => n.endsWith('.docx'));
   assert.ok(name && !name.includes('�') && path.join(folder, name).length <= 255);
   assert.ok((await wordXml(folder, name)).includes(title));
+  const workbook = '预算' + '表'.repeat(33) + '.xlsx';
+  const source = path.join(root, workbook);
+  const contents = Buffer.from('Excel attachment path fixture');
+  await fs.writeFile(source, contents);
+  await page.evaluate(({id, source}) => window.notes.importPaths(id, [source]), { id, source });
+  const before = await fs.readdir(parent);
+  const opens = await app.evaluate(() => globalThis.opened.length);
+  for (const format of ['docx', 'html']) {
+    await assert.rejects(page.evaluate(({id, format}) => window.notes.exportNotes(id, format), {id, format}),
+      /Excel.*预算.*\.xlsx.*218.*更浅/);
+    assert.deepEqual(await fs.readdir(parent), before);
+  }
+  assert.equal(await app.evaluate(() => globalThis.opened.length), opens);
+  await exportTo(150);
+  const retry = await write();
+  const saved = path.join(retry, '附件', workbook);
+  assert.equal(saved.length, 218);
+  assert.deepEqual(await fs.readFile(saved), contents);
+  console.log('Word 和网页导出阻止 Excel 附件路径超限，换短目录后按原名保存，完整路径 218');
   const tooDeep = await exportTo(223);
   await assert.rejects(write(), /路径过长.*更浅/);
   assert.deepEqual(await fs.readdir(tooDeep), []);

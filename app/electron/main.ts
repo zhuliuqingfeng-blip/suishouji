@@ -269,7 +269,7 @@ const methods: Record<string, (...args: any[]) => unknown> = {
         if (isLiveDataPath(await fsp.realpath(dataDir), base)) throw new Error('请在随手记的附件和缓存目录外选择导出位置');
         return await writeNoteExport(base, (folder, finalFolder) => format === 'docx' && id
           ? exportDocx(store, folder, id, decodeExportImage, finalFolder)
-          : exportHtml(store, folder, id));
+          : exportHtml(store, folder, id, finalFolder));
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code === 'EACCES' || code === 'EPERM') throw new Error('无法写入所选文件夹，请换一个有写入权限的位置');

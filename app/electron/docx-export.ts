@@ -201,10 +201,10 @@ async function writeDocument(file: string, body: string, state: RenderState) {
   }
 }
 
-async function copyAsset(store: Store, asset: Attachment, folder: string) {
+async function copyAsset(store: Store, asset: Attachment, folder: string, finalDir: string) {
   const name = attachmentFilename(asset);
   try {
-    const saved = await saveAttachmentCopy(store.assetPath(asset), path.join(folder, name), store.root);
+    const saved = await saveAttachmentCopy(store.assetPath(asset), path.join(folder, name), store.root, finalDir);
     return saved.name;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`未能导出“${name}”，请检查附件和保存位置是否存在`);
@@ -228,11 +228,12 @@ export async function exportDocx(store: Store, destination: string, id: string,
   const title = displayTitle(note);
   const file = path.join(destination, wordFilename(finalFolder, title));
   const folder = path.join(destination, '附件');
+  const finalDir = path.join(finalFolder, '附件');
   await fsp.mkdir(folder, { recursive: true });
   const state: RenderState = { images: new Map(), links: new Map(), drawingId: 0 };
   const files: string[] = [];
   for (const asset of exportAttachments(detail)) {
-    const name = await copyAsset(store, asset, folder);
+    const name = await copyAsset(store, asset, folder, finalDir);
     if (asset.kind === 'file') {
       files.push(name);
       continue;
