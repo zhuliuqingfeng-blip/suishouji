@@ -118,6 +118,13 @@ export default function App() {
       }
     } catch (error) { report(error); }
   }
+  function exportOptions(id: string, contextMenu = false) {
+    const role = contextMenu ? 'menuitem' : undefined;
+    return <>
+      <button role={role} disabled={blocked} onClick={() => void act(() => api.exportNotes(id, 'docx'), '已导出 Word 文档和附件')}><FileText/>导出 Word（DOCX）和附件</button>
+      <button role={role} disabled={blocked} onClick={() => void act(() => api.exportNotes(id, 'html'), '已导出网页和附件')}><Upload/>导出网页（HTML）和附件</button>
+    </>;
+  }
   function clearSelection(){setSelecting(false);setChecked(new Set());anchor.current=null;}
   function toggleSelection(id:string,range=false){if(listPending)return;setSelecting(true);setChecked(previous=>rangeSelection(list.map(n=>n.id),previous,id,anchor.current,range));if(!range||!anchor.current)anchor.current=id;}
   function openContext(event:React.MouseEvent,id:string){event.preventDefault();event.stopPropagation();if(blocked||listPending)return;const ids=selecting&&checked.has(id)?[...checked]:[id];if(selecting&&!checked.has(id))setChecked(new Set([id]));setContext({x:Math.min(event.clientX,window.innerWidth-230),y:Math.min(event.clientY,window.innerHeight-240),ids});}
@@ -534,7 +541,7 @@ export default function App() {
             <button onClick={()=>void act(()=>api.backup(),'备份已保存，可将备份复制到U盘')}><Download/>备份全部数据</button>
             <button onClick={()=>void act(async()=>{const restored=await api.restoreBackup();if(restored){setUndo(null);clearSelection();await days.refresh();}return restored;},'备份已恢复',true)}><ArchiveRestore/>从备份恢复</button>
             {info?.distribution==='installed'&&<button onClick={()=>void act(()=>api.importLegacy())}><FolderOpen/>从免安装版导入</button>}
-            <button onClick={()=>void act(()=>api.exportNotes(),'已导出为可直接查看的网页')}><Upload/>导出全部记录</button><div className="menu-line"/>
+            <div className="menu-line"/>
             <button onClick={()=>{setMenu(false);void changeView(true,'',true);}}><Trash2/>查看回收站{overview.trash>0?`（${overview.trash} 条）`:''}</button>
             <button onClick={()=>void api.openDataDir().catch(report)}><FolderOpen/>打开数据文件夹</button>
             <button aria-label="使用说明与数据位置" onClick={()=>{setMenu(false);setHelp(true);}}><BookOpen/>使用说明</button>
@@ -584,7 +591,7 @@ export default function App() {
         <header className="document-command" aria-label="记录操作">
           <div className="document-navigation"><button className="back-library" aria-label="返回手记库" disabled={blocked} onClick={()=>void openLibrary()}><ArrowLeft size={15}/><span>手记库</span></button><span className="command-divider"/><IconButton title={layout.focused||layout.indexHidden?'显示记录列表':'隐藏记录列表'} active={!layout.indexHidden&&!layout.focused} onClick={()=>setLayout(p=>({...p,focused:false,indexHidden:p.focused?false:!p.indexHidden}))}><PanelLeft size={17}/></IconButton><IconButton title={layout.focused?'退出专注模式':'进入专注模式'} active={layout.focused} onClick={()=>setLayout(p=>({...p,focused:!p.focused}))}><Focus size={17}/></IconButton></div>
           <div className="editor-actions">{note&&!note.deletedAt&&<button className="attachment-trigger" aria-label="添加图片或文件" disabled={blocked} onClick={()=>void pickFiles()}><Plus size={14}/><span>图片 / 文件</span></button>}{note&&(note.deletedAt?<button className="restore-button" disabled={blocked} onClick={()=>void batchAction('restore',[note.id])}><RotateCcw size={15}/>恢复记录</button>:<IconButton title={note.pinned?'取消置顶':'置顶记录'} active={note.pinned} disabled={blocked} onClick={()=>void act(async()=>{await api.pin(note.id,!note.pinned);const next=await api.get(note.id);current.current=next;setDetail(next);})}><Pin size={16}/></IconButton>)}
-            {note&&<div className="note-menu-anchor"><IconButton title="更多记录操作" disabled={blocked} onClick={()=>setNoteMenu(!noteMenu)}><MoreHorizontal size={20}/></IconButton>{noteMenu&&<div className="dropdown note-menu" onClick={e=>e.stopPropagation()}><button disabled={clipboardBusy} onClick={()=>{setNoteMenu(false);void textAction('copyAllPlain');}}><Copy/>复制全文为纯文本</button><button onClick={()=>void act(()=>api.exportNotes(note.id),'记录已导出')}><Upload/>导出这条记录</button><div className="menu-line"/><button className="danger" onClick={()=>void batchAction(note.deletedAt?'remove':'delete',[note.id])}><Trash2/>{note.deletedAt?'永久删除':'移到回收站'}</button></div>}</div>}
+            {note&&<div className="note-menu-anchor"><IconButton title="更多记录操作" disabled={blocked} onClick={()=>setNoteMenu(!noteMenu)}><MoreHorizontal size={20}/></IconButton>{noteMenu&&<div className="dropdown note-menu" onClick={e=>e.stopPropagation()}><button disabled={clipboardBusy} onClick={()=>{setNoteMenu(false);void textAction('copyAllPlain');}}><Copy/>复制全文为纯文本</button>{exportOptions(note.id)}<div className="menu-line"/><button className="danger" onClick={()=>void batchAction(note.deletedAt?'remove':'delete',[note.id])}><Trash2/>{note.deletedAt?'永久删除':'移到回收站'}</button></div>}</div>}
           </div>
         </header>
         {note?<>
@@ -636,7 +643,7 @@ export default function App() {
     {!inHome&&!inDays&&!dayDialog&&!operation&&!toast&&!undo&&reminderEntry&&<div className="day-reminder" role="status"><button onClick={()=>void openImportantDays(reminderEntry)}><span>{reminderEntry.name} · {dayDistance(occurrence(reminderEntry,days.now).days)}{days.pending.length>1?`，另有${days.pending.length-1}个重要日子`:''}</span><ArrowUpRight size={14}/></button><button aria-label="收起日子提醒" onClick={()=>void days.acknowledge(days.pending.map(r=>r.key)).catch(report)}><X size={14}/></button></div>}
 
     {context&&<div className="dropdown context-menu" role="menu" aria-label="记录右键菜单" style={{left:Math.max(8,context.x),top:Math.max(8,context.y)}} onClick={e=>e.stopPropagation()} onKeyDown={e=>{if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const buttons=[...e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')],at=buttons.indexOf(document.activeElement as HTMLButtonElement);buttons[(at+(e.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length]?.focus();}}}>
-      {!trash&&context.ids.length===1&&<><button role="menuitem" onClick={()=>contextPin(context.ids[0])}><Pin/>{list.find(n=>n.id===context.ids[0])?.pinned?'取消置顶':'置顶记录'}</button><button role="menuitem" onClick={()=>void act(()=>api.exportNotes(context.ids[0]),'记录已导出')}><Upload/>导出记录</button></>}
+      {!trash&&context.ids.length===1&&<><button role="menuitem" onClick={()=>contextPin(context.ids[0])}><Pin/>{list.find(n=>n.id===context.ids[0])?.pinned?'取消置顶':'置顶记录'}</button>{exportOptions(context.ids[0], true)}</>}
       <button role="menuitem" onClick={()=>{setSelecting(true);setChecked(new Set(context.ids));setContext(null);}}><CheckSquare/>选择记录</button>
       {trash&&<button role="menuitem" onClick={()=>void batchAction('restore',context.ids)}><RotateCcw/>恢复{context.ids.length>1?`所选 ${context.ids.length} 条`:'记录'}</button>}
       <button role="menuitem" className="danger" onClick={()=>void batchAction(trash?'remove':'delete',context.ids)}><Trash2/>{trash?'永久删除':'移到回收站'}{context.ids.length>1?`（${context.ids.length} 条）`:''}</button>

@@ -131,7 +131,13 @@ export async function discardDeletedAttachmentCopies(tempRoot: string, library: 
   return cleanOpenAttachmentCopies(tempRoot, owner => owner?.library === library && attachmentIds.has(owner.attachmentId) ? Infinity : undefined);
 }
 
-export async function saveAttachmentCopy(source: string, requestedPath: string, dataDir: string) {
+export function checkExcelExportPath(finalPath: string, displayName: string) {
+  if (excelExtension.test(path.extname(finalPath)) && path.resolve(finalPath).length > excelPathLimit) {
+    throw new Error(`Excel 附件“${displayName}”的完整路径超过 ${excelPathLimit} 个字符，请选择层级更浅的文件夹后重试。`);
+  }
+}
+
+export async function saveAttachmentCopy(source: string, requestedPath: string, dataDir: string, exportDir?: string) {
   const requested = path.parse(requestedPath);
   if (!requested.base || invalidFilename.test(requested.base) || reservedFilename.test(requested.base) || /[ .]$/.test(requested.base)) {
     throw new Error('文件名无效，请修改文件名后重试');
@@ -149,6 +155,8 @@ export async function saveAttachmentCopy(source: string, requestedPath: string, 
     if (maxStem < 1 || (version === 1 && requested.name.length > maxStem)) throw new Error('文件名太长，请缩短后重试');
     const stem = requested.name.length <= maxStem ? requested.name : requested.name.slice(0, maxStem).replace(/[\uD800-\uDBFF]$/, '');
     const name = version === 1 ? requested.base : `${stem}${suffix}${requested.ext}`;
+    // Both the published folder and the attachment may have collision suffixes.
+    if (exportDir) checkExcelExportPath(path.join(exportDir, name), requested.base);
     try {
       await fs.copyFile(source, path.join(destinationDir, name), constants.COPYFILE_EXCL);
       return { name, renamed: name !== requested.base };

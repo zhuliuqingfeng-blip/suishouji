@@ -1,4 +1,18 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
+ipcRenderer.on('notes:decode-export-image', async (event, bytes: Uint8Array<ArrayBuffer>) => {
+  const [reply] = event.ports;
+  let valid = false;
+  try {
+    const bitmap = await createImageBitmap(new Blob([bytes]));
+    valid = bitmap.width > 0 && bitmap.height > 0;
+    bitmap.close();
+  } catch {
+    // A readable header alone does not mean the compressed pixels decode.
+  } finally {
+    reply.postMessage(valid);
+    reply.close();
+  }
+});
 const invoke = async (method: string, ...args: unknown[]) => {
   const result = await ipcRenderer.invoke('notes:call', method, ...args);
   if (!result.ok) throw new Error(result.error); return result.data;

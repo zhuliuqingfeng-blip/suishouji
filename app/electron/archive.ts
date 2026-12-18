@@ -7,6 +7,9 @@ import type { Readable } from 'node:stream';
 import * as yazl from 'yazl';
 import * as yauzl from 'yauzl';
 import { Store, sha256, displayTitle } from './store.js';
+import { exportAttachments } from './note-export.js';
+import { checkExcelExportPath } from './attachment-files.js';
+import { attachmentDisplayName } from './attachment-name.js';
 import type { RichNode } from './shared.js';
 import type {Attachment} from './shared.js';
 import {DatabaseSync} from 'node:sqlite';
@@ -154,14 +157,20 @@ function renderNode(node: RichNode, assets: Map<string, string>): string {
   const tag = node.type === 'heading' ? `h${Math.min(3, Math.max(1, Number(node.attrs?.level) || 2))}` : ({ paragraph: 'p', bulletList: 'ul', orderedList: 'ol', listItem: 'li', blockquote: 'blockquote', codeBlock: 'pre' } as Record<string, string>)[node.type ?? ''];
   return tag ? `<${tag}>${content}</${tag}>` : content;
 }
-export async function exportHtml(store: Store, destination: string, id?: string) {
+export async function exportHtml(store: Store, destination: string, id?: string, finalFolder = destination) {
   await fsp.mkdir(path.join(destination, '附件'), { recursive: true });
-  const notes = id ? [store.get(id).note] : store.list().map(n => store.get(n.id).note);
+  const notes = id ? [id] : store.list().map(n => n.id);
   const index: string[] = [];
-  for (const note of notes) {
-    const { attachments } = store.get(note.id); const assetMap = new Map<string, string>();
+  for (const noteId of notes) {
+    const detail = store.get(noteId);
+    const { note } = detail;
+    const attachments = exportAttachments(detail);
+    const assetMap = new Map<string, string>();
     for (const a of attachments) {
-      const relative = `附件/${path.basename(a.relativePath)}`; await fsp.copyFile(store.assetPath(a), path.join(destination, relative)); assetMap.set(a.id, relative);
+      const relative = `附件/${path.basename(a.relativePath)}`;
+      if (a.kind === 'file') checkExcelExportPath(path.join(finalFolder, relative), attachmentDisplayName(a));
+      await fsp.copyFile(store.assetPath(a), path.join(destination, relative));
+      assetMap.set(a.id, relative);
     }
     const title = displayTitle(note), file = `${note.id}.html`;
     const attachmentHtml = attachments.filter(a => a.kind === 'file').map(a => `<li><a href="${escapeHtml(assetMap.get(a.id))}">${escapeHtml(a.name)}</a></li>`).join('');

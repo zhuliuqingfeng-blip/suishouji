@@ -24,6 +24,7 @@
     "test:clipboard": "node scripts/clipboard-test.mjs",
     "test:image-copy": "node scripts/image-copy-test.mjs",
     "test:attachments": "node scripts/attachments-test.mjs",
+    "test:export": "node scripts/export-ui-test.mjs",
     "test:design": "node scripts/design-test.mjs",
     "test:library": "node scripts/library-height-test.mjs",
     "test:home": "node scripts/home-test.mjs",
