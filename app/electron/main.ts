@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { Store } from './store.js';
+import { Store, imageMime } from './store.js';
 import { AttachmentOpenPathError, attachmentFilename, discardDeletedAttachmentCopies, discardOpenAttachmentCopy, prepareAttachmentForOpen, pruneOpenAttachmentCopies, saveAttachmentCopy } from './attachment-files.js';
 import { showWindowsAttachmentSaveDialog } from './windows-attachment-save-dialog.js';
 import { createBackup, validateBackup, applyRestore, recoverInterruptedRestore, exportHtml } from './archive.js';
@@ -12,7 +12,7 @@ import { exportDocx } from './docx-export.js';
 import { writeNoteExport } from './note-export.js';
 import {buildDaysFile,serializeDaysFile,writeDaysFile,parseDaysFile,planDayImport,dayImportConflict,isLiveDataPath,MAX_DAYS_FILE_BYTES} from './important-days-transfer.js';
 import type {DayFileRecord} from './important-days-transfer.js';
-import type { AttachmentMenuAction, ClipboardRevision, NoteExportFormat, Filter, MenuPosition, NoteInput, TextMenuAction, TextMenuOptions, ImportantDayInput, DayExportResult, DayImportPreview, DayImportResult } from './shared.js';
+import type { Attachment, AttachmentMenuAction, ImageMenuAction, ClipboardRevision, NoteExportFormat, Filter, MenuPosition, NoteInput, TextMenuAction, TextMenuOptions, ImportantDayInput, DayExportResult, DayImportPreview, DayImportResult } from './shared.js';
 import { windowsClipboardRevision, writeWindowsClipboardImage } from './windows-image-clipboard.js';
 import { fitWindow,readWindowState,writeWindowState } from './window-state.js';
 import {storageLocation} from './storage-location.js';
@@ -103,6 +103,39 @@ function popupMenu<T>(position: MenuPosition, template: (choose: (action: T) => 
       y: Math.max(0, Math.min(height - 1, Math.round(position.y) || 0)),
       callback: () => resolve(null) });
   });
+}
+
+async function saveAssetAs(id: string, kind: Attachment['kind']) {
+  const attachment = store.attachment(id);
+  const image = kind === 'image';
+  if (attachment.kind !== kind) throw new Error(image ? '此操作仅用于手记图片' : '此操作仅用于普通文件附件');
+  const source = store.assetPath(attachment);
+  const label = image ? '图片' : '附件';
+  if (!fs.existsSync(source)) throw new Error(image ? '原图已丢失，可尝试从备份恢复' : '附件文件已丢失，可尝试从备份恢复');
+
+  // Preserve the stored format, including animated frames and metadata. A new
+  // name can contain dots, and .jpg and .jpeg describe the same format.
+  const imageExt = image ? path.extname(source).toLowerCase() : undefined;
+  if (imageExt && !imageMime[imageExt]) throw new Error('无法识别原图格式');
+  const withOriginalFormat = (file: string) =>
+    imageExt && imageMime[path.extname(file).toLowerCase()] !== imageMime[imageExt] ? file + imageExt : file;
+  const name = withOriginalFormat(attachmentFilename(attachment));
+  const title = label + '另存为';
+  const picked = process.platform === 'win32'
+    ? await showWindowsAttachmentSaveDialog(win!.getNativeWindowHandle(), name, title, imageExt)
+    : await dialog.showSaveDialog(win!, { title, defaultPath: name, buttonLabel: '保存副本' })
+      .then(result => result.canceled ? null : result.filePath);
+  if (!picked) return null;
+  const destination = image ? withOriginalFormat(picked) : path.extname(picked) ? picked : picked + path.extname(name);
+  try { return await saveAttachmentCopy(source, destination, dataDir); }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EACCES' || code === 'EPERM') throw new Error(`无法在所选位置保存${label}，请选择可写入的文件夹`);
+    if (code === 'ENOSPC') throw new Error('所选位置空间不足，请换一个位置后重试');
+    if (code === 'ENOENT') throw new Error(`${label}或所选文件夹已不存在，请刷新后重试`);
+    if (code) throw new Error(`无法保存${label}，请检查所选位置后重试`);
+    throw error;
+  }
 }
 
 const methods: Record<string, (...args: any[]) => unknown> = {
@@ -211,28 +244,8 @@ const methods: Record<string, (...args: any[]) => unknown> = {
     { label: '打开临时副本', click: () => choose('open') },
     { label: '另存为', click: () => choose('saveAs') },
   ]),
-  saveAttachmentAs: async (id: string) => {
-    const attachment = store.attachment(id);
-    if (attachment.kind !== 'file') throw new Error('此操作仅用于普通文件附件');
-    const source = store.assetPath(attachment);
-    if (!fs.existsSync(source)) throw new Error('附件文件已丢失，可尝试从备份恢复');
-    const name = attachmentFilename(attachment);
-    const picked = process.platform === 'win32'
-      ? await showWindowsAttachmentSaveDialog(win!.getNativeWindowHandle(), name)
-      : await dialog.showSaveDialog(win!, { title: '附件另存为', defaultPath: name, buttonLabel: '保存副本' })
-        .then(result => result.canceled ? null : result.filePath);
-    if (!picked) return null;
-    const destination = path.extname(picked) ? picked : picked + path.extname(name);
-    try { return await saveAttachmentCopy(source, destination, dataDir); }
-    catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'EACCES' || code === 'EPERM') throw new Error('无法在所选位置保存附件，请选择可写入的文件夹');
-      if (code === 'ENOSPC') throw new Error('所选位置空间不足，请换一个位置后重试');
-      if (code === 'ENOENT') throw new Error('附件或所选文件夹已不存在，请刷新后重试');
-      if (code) throw new Error('无法保存附件，请检查所选位置后重试');
-      throw error;
-    }
-  },
+  saveAttachmentAs: (id: string) => saveAssetAs(id, 'file'),
+  saveImageAs: (id: string) => saveAssetAs(id, 'image'),
   openLink: async (url: string) => { if (!/^https?:\/\//i.test(url)) throw new Error('只支持打开 http 或 https 网页链接'); await shell.openExternal(url); },
   backup: async () => {
     const picked = await dialog.showSaveDialog(win!, { title: '备份全部记录', defaultPath: `随手记备份-${fileStamp()}.zip`, filters: [{ name: '随手记备份', extensions: ['zip'] }] });
@@ -326,8 +339,9 @@ const methods: Record<string, (...args: any[]) => unknown> = {
     }
     catch { throw new Error('无法写入系统剪贴板，请重试'); }
   },
-  showImageMenu: (position: MenuPosition) => popupMenu<true>(position, choose => [
-    { label: '复制图片', click: () => choose(true) }
+  showImageMenu: (position: MenuPosition) => popupMenu<ImageMenuAction>(position, choose => [
+    { label: '复制图片', click: () => choose('copy') },
+    { label: '图片另存为', click: () => choose('saveAs') },
   ]),
   showTextMenu: (options: TextMenuOptions) => popupMenu<TextMenuAction>(options, choose => {
     if (!['context','toolbar'].includes(options.mode)) throw new Error('无法打开文字菜单');

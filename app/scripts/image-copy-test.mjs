@@ -430,7 +430,7 @@ try {
     await images.first().click({ button: 'right' });
     await checkClipboardImage(fixtures[0]);
   });
-  assert.deepEqual(await instance.evaluate(() => globalThis.__imageMenuLabels), ['复制图片']);
+  assert.deepEqual(await instance.evaluate(() => globalThis.__imageMenuLabels), ['复制图片', '图片另存为']);
   assert.equal(await page.evaluate(() => window.getSelection().toString()), '普通文字依然可以复制');
   await checkNativePaste();
   await checkExternalAppPaste();

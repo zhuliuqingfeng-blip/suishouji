@@ -1675,14 +1675,32 @@ kbd {
   max-height:90%;
   object-fit:contain
 }
-.image-modal button {
+.image-modal-actions {
   position:absolute;
   right:24px;
   top:20px;
+  display:flex;
+  align-items:center;
+  gap:14px;
+  cursor:default
+}
+.image-modal-actions button {
   background:none;
   color:#fff;
   display:flex;
-  padding:6px
+  align-items:center;
+  gap:7px;
+  padding:6px;
+  font-size:14px
+}
+.image-modal-actions button:hover {
+  background:#ffffff1a
+}
+.app-shell:has(.image-modal)>.toast {
+  z-index:310
+}
+.toast>span {
+  overflow-wrap:anywhere
 }
 .image-modal>span {
   position:absolute;

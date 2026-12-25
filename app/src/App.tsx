@@ -8,7 +8,7 @@ import Placeholder from '@tiptap/extension-placeholder';
 import { Plus, Search, FolderOpen, Trash2, Pin, Settings2, ChevronDown, MoreHorizontal, ArrowUpRight, ArrowLeft, ArrowRight, SlidersHorizontal, PanelLeft, PanelTopClose, PanelTopOpen, Paperclip, ImagePlus, Bold, Italic, Heading2, List, ListOrdered, Link, Undo2, Redo2, X, Check, CircleAlert, RotateCcw, Download, Upload, FileText, ArchiveRestore, HardDrive, LoaderCircle, BookOpen, Maximize2, Focus, CheckSquare, ClipboardType, Copy } from 'lucide-react';
 import appMark from '../assets/icon.svg';
 import { attachmentDisplayName, attachmentExtension } from '../electron/attachment-name';
-import type { AppInfo, Attachment, Filter, MenuPosition, Note, NoteDetail, NoteSummary, Overview, RichNode,SortOrder,TextMenuAction,DayExportResult,DayImportPreview } from '../electron/shared';
+import type { AppInfo, Attachment, Filter, ImageMenuAction, MenuPosition, Note, NoteDetail, NoteSummary, Overview, RichNode,SortOrder,TextMenuAction,DayExportResult,DayImportPreview } from '../electron/shared';
 import {usePanels,Splitter,LibraryHeightSplitter,LIBRARY_HEADER,rangeSelection} from './layout';
 import {insertPlainText,notePlainText,plainText} from './plain-text';
 import {Home} from './Home';
@@ -24,7 +24,7 @@ import {InstallWelcome} from './InstallWelcome';
 
 const LocalImage = Image.extend({
   addAttributes() { return { ...this.parent?.(), assetId: { default: null }, width: { default: 560, renderHTML: attrs => ({ width: attrs.width, style: `max-width:100%;width:${attrs.width}px;height:auto` }) } }; }
-}).configure({ HTMLAttributes: { title: '单击选中 · 双击放大 · 右键复制' } });
+}).configure({ HTMLAttributes: { title: '单击选中 · 双击放大 · 右键复制或另存为' } });
 
 function imageAt(view: EditorView, pos: number) {
   const node = view.state.doc.nodeAt(pos);
@@ -84,12 +84,12 @@ export default function App() {
   const dayReturnFocus=useRef<HTMLElement|null>(null);
   const dayCloseRequest=useRef<DayCloseHandler|null>(null);
   const [toast, setToast] = useState<{ message: string; error?: boolean } | null>(null), [menu, setMenu] = useState(false), [noteMenu, setNoteMenu] = useState(false), [help, setHelp] = useState(false);
-  const [info, setInfo] = useState<AppInfo | null>(null), [zoom, setZoom] = useState<string | null>(null), [tagInput, setTagInput] = useState(''), [, forceToolbar] = useState(0);
+  const [info, setInfo] = useState<AppInfo | null>(null), [zoom, setZoom] = useState<{ id: string; src: string } | null>(null), [tagInput, setTagInput] = useState(''), [, forceToolbar] = useState(0);
   const [linkValue, setLinkValue] = useState<string | null>(null);
   const [clipboardBusy,setClipboardBusy] = useState(false), [textMenuOpen,setTextMenuOpen] = useState(false);
   const textActionRef = useRef<(action: TextMenuAction) => void>(() => {});
   const textMenuRef = useRef<(mode:'context'|'toolbar',x:number,y:number) => void>(() => {});
-  const copyImageRef = useRef<(id: string, position?: MenuPosition) => void>(() => {});
+  const imageActionRef = useRef<(id: string, action: ImageMenuAction | MenuPosition) => void>(() => {});
   const copyRequest = useRef(0);
   const {preferences:layout,setPreferences:setLayout,sizes,style:layoutStyle}=usePanels();
   const focusEditor=useRef(false);
@@ -108,14 +108,15 @@ export default function App() {
   const listPending=listFilterKey!==filterKey(filterRef.current);
   const notify = (message: string, error = false) => setToast({ message, error });
   const report = (e: unknown) => notify(e instanceof Error ? e.message : String(e), true);
+  async function saveCopy(id: string, kind: Attachment['kind']) {
+    const saved = kind === 'image' ? await api.saveImageAs(id) : await api.saveAttachmentAs(id);
+    if (saved) notify(saved.renamed ? `已保留同名文件，副本保存为 ${saved.name}` : `已保存 ${saved.name}`);
+  }
   async function showAttachmentMenu(attachment: Attachment, position: MenuPosition) {
     try {
       const action = await api.showAttachmentMenu(position);
       if (action === 'open') await api.openAttachment(attachment.id);
-      if (action === 'saveAs') {
-        const saved = await api.saveAttachmentAs(attachment.id);
-        if (saved) notify(saved.renamed ? `已保留同名文件，副本保存为 ${saved.name}` : `已保存 ${saved.name}`);
-      }
+      if (action === 'saveAs') await saveCopy(attachment.id, 'file');
     } catch (error) { report(error); }
   }
   function exportOptions(id: string, contextMenu = false) {
@@ -144,12 +145,12 @@ export default function App() {
           const key = event.key.toLowerCase();
           const image = selectedImage(view);
           if (image && key === 'enter' && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
-            event.preventDefault(); setZoom(image.element.src); return true;
+            event.preventDefault(); setZoom({ id: image.id, src: image.element.src }); return true;
           }
           if (!(event.ctrlKey || event.metaKey)) return false;
           if (key === 'c' && !event.shiftKey && image) {
             event.preventDefault(); event.stopPropagation();
-            if (!event.repeat) copyImageRef.current(image.id);
+            if (!event.repeat) imageActionRef.current(image.id, 'copy');
             return true;
           }
           if (!event.shiftKey) return false;
@@ -160,7 +161,7 @@ export default function App() {
         copy: (view,event) => {
           const image = selectedImage(view);
           if (!image) return false;
-          event.preventDefault(); copyImageRef.current(image.id); return true;
+          event.preventDefault(); imageActionRef.current(image.id, 'copy'); return true;
         },
         mousedown: (_view,event) => {
           if (event.button !== 2 || !(event.target instanceof HTMLImageElement)) return false;
@@ -172,13 +173,15 @@ export default function App() {
             event.detail === 0 && event.clientX === 0 && event.clientY === 0 ? selectedImage(view) : null;
           if (image) {
             const bounds = image.element.getBoundingClientRect();
-            copyImageRef.current(image.id, { x: event.clientX || bounds.left, y: event.clientY || bounds.top });
+            imageActionRef.current(image.id, { x: event.clientX || bounds.left, y: event.clientY || bounds.top });
           } else textMenuRef.current('context',event.clientX,event.clientY);
           return true;
         },
-        dblclick: (_view,event) => {
+        dblclick: (view,event) => {
           if (!(event.target instanceof HTMLImageElement)) return false;
-          event.preventDefault(); setZoom(event.target.src); return true;
+          const image = imageAt(view, view.posAtDOM(event.target, 0));
+          if (!image) return false;
+          event.preventDefault(); setZoom({ id: image.id, src: image.element.src }); return true;
         }
       },
       handlePaste: (_view, event) => {
@@ -219,11 +222,16 @@ export default function App() {
       document.removeEventListener('cut', invalidate, true);
     };
   }, []);
-  async function copyImage(id: string, position?: MenuPosition) {
+  imageActionRef.current = async (id, target) => {
     if (blocked || !current.current) return;
     let request: number | undefined;
     try {
-      if (position && !await api.showImageMenu(position)) return;
+      const action = typeof target === 'string' ? target : await api.showImageMenu(target);
+      if (!action) return;
+      if (action === 'saveAs') {
+        await saveCopy(id, 'image');
+        return;
+      }
       request = ++copyRequest.current;
       const { bytes, revision } = await api.readImageForClipboard(id);
       if (request !== copyRequest.current) return;
@@ -236,8 +244,7 @@ export default function App() {
     } catch (e) {
       if (request === undefined || request === copyRequest.current) report(e);
     }
-  }
-  copyImageRef.current = (id, position) => { void copyImage(id, position); };
+  };
   function textTarget() {
     if (!editor || !current.current) return null;
     return { id:current.current.note.id, title:current.current.note.title, doc:editor.state.doc, selection:editor.state.selection };
@@ -651,7 +658,20 @@ export default function App() {
     {undo&&<div className="undo-toast" role="status"><Trash2 size={16}/><span>已将 {undo.count} 条记录移到回收站</span><button disabled={blocked} onClick={()=>void undoDeletion()}><Undo2 size={14}/>撤销 <small>{undoSeconds}s</small></button><button aria-label="关闭撤销提示" onClick={()=>setUndo(null)}><X size={14}/></button></div>}
     {toast && <div className={`toast ${toast.error ? 'error' : ''}`} role={toast.error ? 'alert' : 'status'}>{toast.error ? <CircleAlert size={17}/> : <Check size={17}/>}<span>{toast.message}</span><button aria-label="关闭提示" onClick={() => setToast(null)}><X size={15}/></button></div>}
     {operation && <div className="busy-overlay"><LoaderCircle size={28} className="spin"/><strong>正在处理本地数据</strong><span>请稍候，完成后就可以继续记录。</span></div>}
-    {zoom && <div className="image-modal" role="dialog" aria-label="查看图片" onClick={() => setZoom(null)}><button aria-label="关闭图片"><X size={24}/></button><img src={zoom} alt="记录中的图片"/><span>点击任意位置或按 Esc 关闭</span></div>}
+    {zoom && <div className="image-modal" role="dialog" aria-label="查看图片" onClick={() => setZoom(null)}>
+      <div className="image-modal-actions">
+        <button type="button" title="按原格式保存图片" disabled={blocked} onClick={event => {
+          event.stopPropagation();
+          imageActionRef.current(zoom.id, 'saveAs');
+        }}><Download size={17}/>另存为</button>
+        <button type="button" aria-label="关闭图片"><X size={24}/></button>
+      </div>
+      <img src={zoom.src} alt="记录中的图片" onContextMenu={event => {
+        event.preventDefault();
+        imageActionRef.current(zoom.id, { x: event.clientX, y: event.clientY });
+      }}/>
+      <span>点击图片或按 Esc 关闭</span>
+    </div>}
     {linkValue !== null && <div className="modal-backdrop" onClick={() => setLinkValue(null)}><div className="help-dialog" role="dialog" aria-label="插入网页链接" onClick={e => e.stopPropagation()}><button className="modal-close" aria-label="关闭链接设置" onClick={() => setLinkValue(null)}><X size={19}/></button><h2>添加一个网页链接</h2><p>输入 http:// 或 https:// 开头的网址。留空可以移除当前链接。</p><form className="link-form" onSubmit={e => { e.preventDefault(); const href = linkValue.trim(); if (!href) editor?.chain().focus().extendMarkRange('link').unsetLink().run(); else if (/^https?:\/\//i.test(href)) editor?.chain().focus().extendMarkRange('link').setLink({href}).run(); else { notify('请输入 http:// 或 https:// 开头的网页地址', true); return; } setLinkValue(null); }}><input aria-label="网页地址" autoFocus value={linkValue} onChange={e => setLinkValue(e.target.value)}/><button type="submit">确定</button></form></div></div>}
     {help && <HelpDialog info={info} onClose={()=>setHelp(false)} onOpenDataDir={()=>api.openDataDir()}/>}
     {info?.needsSetup&&<InstallWelcome api={api} onReady={()=>setInfo({...info,needsSetup:false})}/>}
