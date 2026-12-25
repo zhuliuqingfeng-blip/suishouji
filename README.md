@@ -4,7 +4,7 @@
 
 一款安静、易用的 Windows 本地记录软件。把突然冒出的想法、截图和文件收在一起，也替你记着家人的生日和纪念日。
 
-**[下载 Windows 安装版 · 1.10.0](https://github.com/zhuliuqingfeng-blip/suishouji/releases/download/v1.10.0/suishouji-1.10.0-setup-x64.exe)** · [发布说明](https://github.com/zhuliuqingfeng-blip/suishouji/releases/latest) · [使用说明](docs/使用说明.txt) · [反馈问题](https://github.com/zhuliuqingfeng-blip/suishouji/issues)
+**[下载 Windows 安装版 · 1.10.1](https://github.com/zhuliuqingfeng-blip/suishouji/releases/download/v1.10.1/suishouji-1.10.1-setup-x64.exe)** · [发布说明](https://github.com/zhuliuqingfeng-blip/suishouji/releases/latest) · [使用说明](docs/使用说明.txt) · [反馈问题](https://github.com/zhuliuqingfeng-blip/suishouji/issues)
 
 Windows 64 位 · 支持覆盖升级 · 离线可用 · 数据保存在本地
 
@@ -14,7 +14,7 @@ Windows 64 位 · 支持覆盖升级 · 离线可用 · 数据保存在本地
 
 从一条新想法开始，接着上次写，或翻翻最近的记录。打开软件后，由你决定从哪里开始。
 
-- **文字、图片、文件放在一起**：粘贴截图，拖入图片或附件。附件保存独立副本，支持直接打开和按原文件名另存为。
+- **文字、图片、文件放在一起**。粘贴截图，拖入图片或附件。右键图片就能单独另存原图，放大预览时也能保存。文件附件可以直接打开，或按原名另存到电脑。
 - **把一条手记带走**。点右上角的「⋯」，导出成可继续编辑的 Word 文档，或用浏览器打开的网页。正文图片和随附文件会一起放进「附件」文件夹。
 - **简单排版，写起来顺手**：支持标题、加粗、列表和链接，也能复制、粘贴为纯文本，留下内容，去掉多余格式。
 - **想找的时候，找得到**：搜索标题、正文和附件名称，用标签整理片段，把常看的记录置顶。
@@ -49,7 +49,7 @@ Windows 64 位 · 支持覆盖升级 · 离线可用 · 数据保存在本地
 
 ## 开始使用
 
-1. **[下载 1.10.0 安装包](https://github.com/zhuliuqingfeng-blip/suishouji/releases/download/v1.10.0/suishouji-1.10.0-setup-x64.exe)**，双击运行。
+1. **[下载 1.10.1 安装包](https://github.com/zhuliuqingfeng-blip/suishouji/releases/download/v1.10.1/suishouji-1.10.1-setup-x64.exe)**，双击运行。
 2. 首次安装可以选择存放位置。例如选择 `E:\soft`，会自动创建 `E:\soft\随手记`，安装前显示最终路径，无需自己新建文件夹。
 3. 打开软件，点击“写点什么”，记下第一件想留下的事。无需配置 Node.js 或数据库。
 4. 以后更新时，直接运行新版安装包。沿用已有安装位置和个人资料，无需先卸载、导出或手工搬动数据。
