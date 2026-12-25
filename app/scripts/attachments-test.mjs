@@ -29,8 +29,8 @@ const postCommand = user32.func('int __stdcall PostMessageW(void *window, uint32
 const WM_COMMAND = 0x0111, WM_SETTEXT = 0x000c, WM_GETTEXT = 0x000d;
 const IDOK = 1, IDCANCEL = 2;
 
-function ownSaveDialog() {
-  const window = findWindow('#32770', '附件另存为');
+function ownSaveDialog(title = '附件另存为') {
+  const window = findWindow('#32770', title);
   if (!window) return null;
   const pid = [0];
   windowPid(window, pid);
@@ -56,12 +56,12 @@ function chooseDialogButton(window, id) {
   return postCommand(window, WM_COMMAND, id, dialogItem(window, id) ?? 0);
 }
 
-async function finishSaveDialog(expectedName, selected) {
+async function finishSaveDialog(expectedName, selected, title) {
   let window, edit, initialName;
   const deadline = Date.now() + 10_000;
   const current = Buffer.alloc(1024);
   do {
-    window = ownSaveDialog();
+    window = ownSaveDialog(title);
     if (window) {
       edit = filenameControl(window) || dialogItem(window, 0x0480);
       if (edit && sendTextMessage(edit, WM_GETTEXT, current.length / 2, current, 2, 1500, null)) {
@@ -91,7 +91,7 @@ async function start(exe) {
 
 async function close() {
   if (!instance) return;
-  const window = ownSaveDialog();
+  const window = ownSaveDialog() || ownSaveDialog('图片另存为');
   if (window) postCommand(window, 0x0010, 0, 0);
   await instance.close();
   instance = undefined;
@@ -142,7 +142,7 @@ const legacyName = '普通旧附件 [保留].txt';
 const lostName = '旧名暂缺.txt';
 const fallbackName = '未命名附件.txt';
 const zipName = '附件 (归档).zip';
-const image = '图片回归.png';
+const image = '原图 (一) [随手记] & 照片.png';
 const files = new Map([
   [pdf, pdfFixture()],
   [dottedPdf, pdfFixture()],
@@ -196,6 +196,94 @@ async function instrument() {
 
 const configure = patch => instance.evaluate((_electron, patch) => Object.assign(globalThis.attachmentTest, patch), patch);
 const readState = key => instance.evaluate((_electron, key) => globalThis.attachmentTest[key], key);
+
+async function verifyImageSave(detail, imageAsset, pdfAsset) {
+  const output = path.join(root, '单独另存');
+  await fs.mkdir(output);
+  const dialog = (selected, name = image) => finishSaveDialog(name, selected, '图片另存为');
+  const saveById = asset => page.evaluate(id => window.notes.saveImageAs(id), asset.id);
+  const picture = page.locator('.tiptap img');
+  await configure({ action: '图片另存为' });
+  await picture.click({ button: 'right' });
+  const target = path.join(output, image);
+  await dialog(target);
+  await page.getByText(`已保存 ${image}`, { exact: true }).waitFor();
+  assert.deepEqual((await readState('menus')).at(-1), ['复制图片', '图片另存为']);
+  assert.deepEqual(await fs.readFile(target), files.get(image));
+
+  // A save must work over the preview without closing it or obscuring the result.
+  const preview = page.getByRole('dialog', { name: '查看图片' });
+  await picture.dblclick();
+  const saveButton = preview.getByRole('button', { name: '另存为' });
+  await fs.writeFile(target, 'keep existing');
+  await saveButton.click();
+  await dialog(target);
+  const duplicate = path.parse(image).name + ' (2).png';
+  const toast = page.getByText(`已保留同名文件，副本保存为 ${duplicate}`, { exact: true });
+  await toast.waitFor();
+  assert.ok(await toast.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  }));
+  assert.equal(await fs.readFile(target, 'utf8'), 'keep existing');
+  assert.deepEqual(await fs.readFile(path.join(output, duplicate)), files.get(image));
+  await preview.locator('img').click({ button: 'right' });
+  await dialog(path.join(output, '修改名称 v1.2'));
+  await page.getByText('已保存 修改名称 v1.2.png', { exact: true }).waitFor();
+  assert.deepEqual(await fs.readFile(path.join(output, '修改名称 v1.2.png')), files.get(image));
+  await preview.getByRole('button', { name: '关闭图片' }).click();
+
+  const cancelled = saveById(imageAsset);
+  await dialog();
+  assert.equal(await cancelled, null);
+  assert.equal((await fs.readdir(output)).length, 3);
+  const blocked = assert.rejects(saveById(imageAsset), /数据目录以外/);
+  await dialog(path.join(data, image));
+  await blocked;
+  await assert.rejects(saveById(pdfAsset), /仅用于手记图片/);
+  assert.deepEqual(await get(detail.note.id), detail);
+  assert.deepEqual(await fs.readFile(path.join(data, imageAsset.relativePath)), files.get(image));
+
+  // Exercise other formats and the clipboard import API without touching the system clipboard.
+  const [jpeg, webp] = await page.evaluate(() => ['jpeg', 'webp'].map(format =>
+    document.createElement('canvas').toDataURL('image/' + format).split(',')[1]));
+  const formats = new Map([
+    ['原片.JPEG', Buffer.from(jpeg, 'base64')], ['透明背景.webp', Buffer.from(webp, 'base64')],
+    ['位图.bmp', Buffer.from('424d3a0000000000000036000000280000000100000001000000010018000000000004000000000000000000000000000000000000003366ff00', 'hex')],
+    ['两帧动画.gif', Buffer.from('47494638396101000100800000000000ffffff21ff0b4e45545343415045322e30030100000021f904000a0000002c000000000100010000020244010021f904000a0000002c00000000010001000002024c01003b', 'hex')],
+  ]);
+  for (const [name, bytes] of formats) await fs.writeFile(source(name), bytes);
+  const assets = await page.evaluate(async ({ paths, png }) => {
+    const { note } = await window.notes.create();
+    const imported = await window.notes.importPaths(note.id, paths);
+    const pasted = await window.notes.pasteImage(note.id, new Uint8Array(png), 'image/png');
+    const images = [...imported, pasted];
+    await window.notes.save({ ...note, title: '多图另存', document: {
+      type: 'doc', content: images.map(asset => ({ type: 'image', attrs: { assetId: asset.id, width: 120 } })),
+    } });
+    return images;
+  }, { paths: Array.from(formats.keys(), source), png: Array.from(files.get(image)) });
+  formats.set(assets.at(-1).name, files.get(image));
+  await page.getByRole('button', { name: '全部记录', exact: true }).click();
+  await page.locator(`[data-note-id="${assets[0].noteId}"] .note-card`).click();
+  // The right-click target takes precedence over the previous node selection.
+  await picture.first().click();
+  await page.locator('.tiptap img.ProseMirror-selectednode').waitFor();
+  await picture.nth(1).click({ button: 'right' });
+  await dialog(path.join(output, '第二张'), assets[1].name);
+  await page.getByText('已保存 第二张.webp', { exact: true }).waitFor();
+  assert.deepEqual(await fs.readFile(path.join(output, '第二张.webp')), formats.get(assets[1].name));
+  for (const asset of assets) {
+    const saving = saveById(asset);
+    const name = asset.name === '原片.JPEG' ? '原片.jpg' : asset.name;
+    await dialog(path.join(output, name), asset.name);
+    assert.deepEqual(await saving, { name, renamed: false });
+    assert.deepEqual(await fs.readFile(path.join(output, name)), formats.get(asset.name));
+  }
+  await fs.unlink(path.join(data, assets[1].relativePath));
+  await picture.nth(1).click({ button: 'right' });
+  await page.getByText('原图已丢失，可尝试从备份恢复', { exact: true }).waitFor();
+}
 
 const openCopies = [];
 async function verifyOpen(name, expected, button) {
@@ -349,9 +437,11 @@ try {
   await openButton(legacyName).waitFor();
   await openButton(fallbackName).waitFor();
   await page.locator('.tiptap img').waitFor();
+  await instrument();
+  await verifyImageSave(detail, imageAsset, pdfAsset);
   console.log(JSON.stringify({ version, baselineVersion, legacy: true, open: true, pdfDispatchedToWindows: pdfOpened.dispatched,
     saveToDesktop: Boolean(desktopFolder), nativeSaveDialog: true, collision: true, installerConfirmations: true,
-    cancel: true, restored: true, images: 'inserted, saved, previewed and restored', root }));
+    cancel: true, restored: true, images: 'saved original PNG, JPEG, WebP, BMP, GIF and pasted PNG after restore', root }));
 } catch (error) {
   if (page && !page.isClosed()) await page.screenshot({ path: path.join(root, 'failure.png') }).catch(() => {});
   throw error;
