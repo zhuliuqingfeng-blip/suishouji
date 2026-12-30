@@ -4,7 +4,7 @@
 
 一款安静、易用的 Windows 本地记录软件。把突然冒出的想法、截图和文件收在一起，也替你记着家人的生日和纪念日。
 
-**[下载 Windows 安装版 · 1.10.1](https://github.com/zhuliuqingfeng-blip/suishouji/releases/download/v1.10.1/suishouji-1.10.1-setup-x64.exe)** · [发布说明](https://github.com/zhuliuqingfeng-blip/suishouji/releases/latest) · [使用说明](docs/使用说明.txt) · [反馈问题](https://github.com/zhuliuqingfeng-blip/suishouji/issues)
+**[下载 Windows 安装版 · 1.11.0](https://github.com/zhuliuqingfeng-blip/suishouji/releases/download/v1.11.0/suishouji-1.11.0-setup-x64.exe)** · [发布说明](https://github.com/zhuliuqingfeng-blip/suishouji/releases/latest) · [使用说明](docs/使用说明.txt) · [反馈问题](https://github.com/zhuliuqingfeng-blip/suishouji/issues)
 
 Windows 64 位 · 支持覆盖升级 · 离线可用 · 数据保存在本地
 
@@ -50,7 +50,7 @@ Windows 64 位 · 支持覆盖升级 · 离线可用 · 数据保存在本地
 
 ## 开始使用
 
-1. **[下载 1.10.1 安装包](https://github.com/zhuliuqingfeng-blip/suishouji/releases/download/v1.10.1/suishouji-1.10.1-setup-x64.exe)**，双击运行。
+1. **[下载 1.11.0 安装包](https://github.com/zhuliuqingfeng-blip/suishouji/releases/download/v1.11.0/suishouji-1.11.0-setup-x64.exe)**，双击运行。
 2. 首次安装可以选择存放位置。例如选择 `E:\soft`，会自动创建 `E:\soft\随手记`，安装前显示最终路径，无需自己新建文件夹。
 3. 打开软件，点击“写点什么”，记下第一件想留下的事。无需配置 Node.js 或数据库。
 4. 以后更新时，直接运行新版安装包。沿用已有安装位置和个人资料，无需先卸载、导出或手工搬动数据。
