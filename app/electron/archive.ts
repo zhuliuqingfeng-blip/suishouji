@@ -17,12 +17,12 @@ import {validateImportantDay} from './important-days.js';
 
 interface Manifest { format: 'suishouji-backup'; version: 1; createdAt: string; files: { path: string; size: number; sha256: string }[] }
 const validEntry = (name: string) => name === 'manifest.json' || name === 'notes.sqlite' || /^attachments\/[a-f\d-]{36}\.[a-z0-9]{1,10}$/.test(name);
-export async function zipFiles(files: { source: string; name: string }[], destination: string) {
+export async function zipFiles(files: { source: string; name: string }[], destination: string, compress = true) {
   const zip = new yazl.ZipFile(); const temp = `${destination}.partial`;
   try {
     const writing = pipeline(zip.outputStream, fs.createWriteStream(temp));
     zip.on('error', error => (zip.outputStream as Readable).destroy(error));
-    for (const f of files) zip.addFile(f.source, f.name);
+    for (const f of files) zip.addFile(f.source, f.name, { compress });
     zip.end(); await writing; await fsp.rename(temp, destination);
   } catch (error) { await fsp.rm(temp, { force: true }); throw error; }
 }

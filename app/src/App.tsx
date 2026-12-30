@@ -119,16 +119,38 @@ export default function App() {
       if (action === 'saveAs') await saveCopy(attachment.id, 'file');
     } catch (error) { report(error); }
   }
+  async function importNote() {
+    await act(async () => {
+      const imported = await api.importNativeNote();
+      if (!imported) return;
+      clearSelection();
+      setTrash(false); setQuery(''); setTag('');
+      filterRef.current = { trash: false, query: '', tag: '', sort };
+      showDetail(imported);
+      rememberOpened(imported);
+      searchPending.current = false;
+      focusEditor.current = true;
+      setLayout(p => ({ ...p, view: 'document', focused: false }));
+      notify('已导入为新手记，可以继续编辑');
+    });
+  }
+  async function exportNote(id: string) {
+    await act(async () => {
+      const saved = await api.exportNativeNote(id);
+      if (saved) notify(saved.renamed ? `已保留同名文件，导出为 ${saved.name}` : `已导出 ${saved.name}`);
+    });
+  }
   function exportOptions(id: string, contextMenu = false) {
     const role = contextMenu ? 'menuitem' : undefined;
     return <>
+      <button role={role} disabled={blocked} title="将正文、图片、附件和标签存为一个文件，可再导入随手记" onClick={() => void exportNote(id)}><BookOpen/>导出手记文件（.ssj）</button>
       <button role={role} disabled={blocked} onClick={() => void act(() => api.exportNotes(id, 'docx'), '已导出 Word 文档和附件')}><FileText/>导出 Word（DOCX）和附件</button>
       <button role={role} disabled={blocked} onClick={() => void act(() => api.exportNotes(id, 'html'), '已导出网页和附件')}><Upload/>导出网页（HTML）和附件</button>
     </>;
   }
   function clearSelection(){setSelecting(false);setChecked(new Set());anchor.current=null;}
   function toggleSelection(id:string,range=false){if(listPending)return;setSelecting(true);setChecked(previous=>rangeSelection(list.map(n=>n.id),previous,id,anchor.current,range));if(!range||!anchor.current)anchor.current=id;}
-  function openContext(event:React.MouseEvent,id:string){event.preventDefault();event.stopPropagation();if(blocked||listPending)return;const ids=selecting&&checked.has(id)?[...checked]:[id];if(selecting&&!checked.has(id))setChecked(new Set([id]));setContext({x:Math.min(event.clientX,window.innerWidth-230),y:Math.min(event.clientY,window.innerHeight-240),ids});}
+  function openContext(event:React.MouseEvent,id:string){event.preventDefault();event.stopPropagation();if(blocked||listPending)return;const ids=selecting&&checked.has(id)?[...checked]:[id];if(selecting&&!checked.has(id))setChecked(new Set([id]));setContext({x:Math.min(event.clientX,window.innerWidth-230),y:Math.min(event.clientY,window.innerHeight-270),ids});}
   const editor = useEditor({
     extensions: [StarterKit.configure({ orderedList:false,heading: { levels: [1,2,3] }, link: { openOnClick: false, autolink: false, protocols: ['http','https'] } }),ContinuousOrderedList, LocalImage, Placeholder.configure({ placeholder: '在这里写下想记住的事…\n也可以粘贴截图，或把文件拖进来。' })],
     editorProps: {
@@ -540,11 +562,13 @@ export default function App() {
         <button aria-label="重要日子" aria-current={inDays?'page':undefined} className={inDays?'current':''} disabled={blocked} onClick={()=>void openImportantDays()}>重要日子</button>
       </nav>
       <div className="navigation-tools">
+        {inLibrary&&!trash&&<button className="import-note" disabled={blocked} title="从 .ssj 文件导入为新手记" onClick={()=>void importNote()}><Download size={15}/>导入手记</button>}
         {(inLibrary||inDocument)&&<button className="new-button" aria-label="新建记录" title="新建记录 Ctrl+N" disabled={blocked} onClick={()=>void newNote()}><Plus size={17}/><span>新建记录</span><kbd>Ctrl N</kbd></button>}
         <div className="settings-anchor"><IconButton title="数据与设置" disabled={blocked} onClick={()=>setMenu(!menu)}><Settings2 size={19}/></IconButton>
           {menu&&<div className="dropdown settings-menu" onClick={e=>e.stopPropagation()}>
             <div className="menu-heading">{info?.distribution==='installed'?'安装版 · 资料独立保存':info?.distribution==='portable'?'免安装版 · 资料随文件夹携带':'本地资料管理'}</div>
             <div className="settings-summary" aria-label="资料近况"><span><b data-testid="settings-total">{overview.active}</b> 条手记 · 近7天更新 <b data-testid="home-week">{homeSnapshot(homeNotes,lastOpened,new Date()).updatedThisWeek}</b> 条</span><span className="settings-backup-state">{info?.lastBackup?`最近备份：${fullDate(info.lastBackup)}`:'暂无备份'}</span>{info?.backupWarning&&<p className="danger">{info.backupWarning}</p>}</div>
+            <button disabled={blocked} onClick={()=>void importNote()}><BookOpen/>导入手记文件（.ssj）</button>
             <button onClick={()=>void act(()=>api.backup(),'备份已保存，可将备份复制到U盘')}><Download/>备份全部数据</button>
             <button onClick={()=>void act(async()=>{const restored=await api.restoreBackup();if(restored){setUndo(null);clearSelection();await days.refresh();}return restored;},'备份已恢复',true)}><ArchiveRestore/>从备份恢复</button>
             {info?.distribution==='installed'&&<button onClick={()=>void act(()=>api.importLegacy())}><FolderOpen/>从免安装版导入</button>}

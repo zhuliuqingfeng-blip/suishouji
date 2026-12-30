@@ -47,10 +47,11 @@ function selectPath({ owner, name, title, filter }: SaveDialogOptions): string |
 // The blocking Win32 call and its thread-local error both run on the dialog thread.
 if (!isMainThread) parentPort!.postMessage(selectPath(workerData as SaveDialogOptions));
 
-export function showWindowsAttachmentSaveDialog(handle: Buffer, name: string, title: string, imageExt?: string) {
+export function showWindowsAttachmentSaveDialog(handle: Buffer, name: string, title: string, extension?: string) {
   const owner = handle.length === 4 ? BigInt(handle.readUInt32LE()) : handle.readBigUInt64LE();
-  const pattern = imageExt === '.jpg' || imageExt === '.jpeg' ? '*.jpg;*.jpeg' : `*${imageExt}`;
-  const filter = imageExt ? `${imageExt.slice(1).toUpperCase()} 图片 (${pattern})\0${pattern}\0\0` : '所有文件 (*.*)\0*.*\0\0';
+  const pattern = extension === '.jpg' || extension === '.jpeg' ? '*.jpg;*.jpeg' : `*${extension}`;
+  const label = extension === '.ssj' ? '随手记文件' : extension?.slice(1).toUpperCase() + ' 图片';
+  const filter = extension ? `${label} (${pattern})\0${pattern}\0\0` : '所有文件 (*.*)\0*.*\0\0';
   return new Promise<string | null>((resolve, reject) => {
     const worker = new Worker(new URL(import.meta.url), { workerData: { owner, name, title, filter } });
     worker.once('message', resolve);

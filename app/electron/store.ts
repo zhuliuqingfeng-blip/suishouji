@@ -10,6 +10,11 @@ import type {DayFileRecord,DayReminderRecord} from './important-days-transfer.js
 
 export const EMPTY_DOC: RichNode = { type: 'doc', content: [{ type: 'paragraph' }] };
 export const imageMime: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.bmp': 'image/bmp' };
+export function newAsset(name: string, size: number, mime = imageMime[path.extname(name).toLowerCase()] ?? 'application/octet-stream'): Omit<Attachment, 'noteId'> {
+  const id = randomUUID(), ext = path.extname(name).slice(1).toLowerCase();
+  const relativePath = `attachments/${id}.${/^[a-z0-9]{1,10}$/.test(ext) ? ext : 'bin'}`;
+  return { id, name, mime, size, kind: mime.startsWith('image/') ? 'image' : 'file', relativePath };
+}
 function assertId(id: string) { if (typeof id !== 'string' || !/^[a-f\d-]{36}$/.test(id)) throw new Error('记录编号无效'); }
 export function plainText(doc: RichNode): string {
   if (doc.text) return doc.text;
@@ -252,9 +257,22 @@ export class Store {
     if (!row) throw new Error('找不到附件'); return row as unknown as Attachment;
   }
   hasAttachment(id: string) { return !!this.db.prepare('SELECT 1 FROM attachments WHERE id=?').get(id); }
-  assetPath(asset: Attachment): string {
+  assetPath(asset: Pick<Attachment, 'relativePath'>): string {
     if (!/^attachments\/[a-f\d-]{36}\.[a-z0-9]{1,10}$/.test(asset.relativePath)) throw new Error('附件路径无效');
     return path.join(this.root, ...asset.relativePath.split('/'));
+  }
+  private insertAttachment(asset: Attachment) {
+    this.db.prepare('INSERT INTO attachments(id,noteId,name,mime,size,kind,relativePath) VALUES(?,?,?,?,?,?,?)')
+      .run(asset.id, asset.noteId, asset.name, asset.mime, asset.size, asset.kind, asset.relativePath);
+  }
+  // Only publish the new note once all independent files have been verified.
+  insertNoteCopy(input: Omit<NoteInput, 'id'>, assets: Omit<Attachment, 'noteId'>[]): NoteDetail {
+    return this.transaction(() => {
+      const { note: { id } } = this.create();
+      for (const asset of assets) this.insertAttachment({ ...asset, noteId: id });
+      this.save({ ...input, id });
+      return this.get(id);
+    });
   }
   addFile(noteId: string, source: string): Attachment {
     if (!path.isAbsolute(source)) throw new Error('文件路径无效');
@@ -275,13 +293,11 @@ export class Store {
   }
   private addAsset(noteId: string, name: string, mime: string, size: number, write: (target: string) => void): Attachment {
     if (this.get(noteId).note.deletedAt) throw new Error('回收站中的记录不能添加附件');
-    const id = randomUUID(); const ext = path.extname(name).slice(1).toLowerCase();
-    const relativePath = `attachments/${id}.${/^[a-z0-9]{1,10}$/.test(ext) ? ext : 'bin'}`;
-    const asset: Attachment = { id, noteId, name, mime, size, kind: mime.startsWith('image/') ? 'image' : 'file', relativePath };
+    const asset = { ...newAsset(name, size, mime), noteId };
     const target = this.assetPath(asset); const temp = `${target}.tmp`;
     try {
       write(temp); fs.renameSync(temp, target);
-      this.db.prepare('INSERT INTO attachments(id,noteId,name,mime,size,kind,relativePath) VALUES(?,?,?,?,?,?,?)').run(id, noteId, name, mime, size, asset.kind, relativePath);
+      this.insertAttachment(asset);
     } catch (error) { fs.rmSync(temp, { force: true }); fs.rmSync(target, { force: true }); throw error; }
     return asset;
   }
