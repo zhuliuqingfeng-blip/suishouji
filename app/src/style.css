@@ -151,6 +151,20 @@ kbd {
   align-items:center;
   gap:18px
 }
+.import-note {
+  display:inline-flex;
+  gap:6px;
+  align-items:center;
+  padding:8px;
+  background:transparent;
+  color:var(--accent-deep);
+  border-radius:3px;
+  font-size:12px;
+  white-space:nowrap
+}
+.import-note:hover {
+  background:#eeebf4
+}
 .new-button {
   display:flex;
   align-items:center;

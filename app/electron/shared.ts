@@ -58,6 +58,8 @@ export interface NotesAPI {
   saveAttachmentAs(id: string): Promise<SavedAttachment | null>;
   backup(): Promise<string | null>; restoreBackup(): Promise<boolean>;
   exportNotes(id?: string, format?: NoteExportFormat): Promise<string | null>;
+  exportNativeNote(id: string): Promise<SavedAttachment | null>;
+  importNativeNote(): Promise<NoteDetail | null>;
   info(): Promise<AppInfo>; openDataDir(): Promise<void>;
   importLegacy(): Promise<boolean>; finishInstallSetup(): Promise<void>;
   readClipboardText(): Promise<string>; writeClipboardText(text: string): Promise<void>;

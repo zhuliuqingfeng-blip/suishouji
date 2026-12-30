@@ -10,6 +10,7 @@ import { showWindowsAttachmentSaveDialog } from './windows-attachment-save-dialo
 import { createBackup, validateBackup, applyRestore, recoverInterruptedRestore, exportHtml } from './archive.js';
 import { exportDocx } from './docx-export.js';
 import { writeNoteExport } from './note-export.js';
+import { exportNativeNote, importNativeNote, nativeNoteFilename } from './note-transfer.js';
 import {buildDaysFile,serializeDaysFile,writeDaysFile,parseDaysFile,planDayImport,dayImportConflict,isLiveDataPath,MAX_DAYS_FILE_BYTES} from './important-days-transfer.js';
 import type {DayFileRecord} from './important-days-transfer.js';
 import type { Attachment, AttachmentMenuAction, ImageMenuAction, ClipboardRevision, NoteExportFormat, Filter, MenuPosition, NoteInput, TextMenuAction, TextMenuOptions, ImportantDayInput, DayExportResult, DayImportPreview, DayImportResult } from './shared.js';
@@ -266,6 +267,40 @@ const methods: Record<string, (...args: any[]) => unknown> = {
         applyRestore(store, backup.stage); return true;
       } finally { await fsp.rm(backup.stage, { recursive: true, force: true }); }
     });
+  },
+  exportNativeNote: async (id: string) => {
+    const name = nativeNoteFilename(store.get(id).note);
+    const title = '导出手记文件';
+    const file = process.platform === 'win32'
+      ? await showWindowsAttachmentSaveDialog(win!.getNativeWindowHandle(), name, title, '.ssj')
+      : await dialog.showSaveDialog(win!, { title, defaultPath: name, filters: [{ name: '随手记文件', extensions: ['ssj'] }] })
+        .then(result => result.canceled ? null : result.filePath);
+    if (!file) return null;
+    return exclusive(async () => {
+      try { return await exportNativeNote(store, id, file); }
+      catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOSPC') throw new Error('空间不足，请检查本机和保存位置的可用空间');
+        if (code) throw new Error('无法导出手记，请检查图片、附件和保存位置后重试');
+        throw error;
+      }
+    });
+  },
+  importNativeNote: async () => {
+    const picked = await dialog.showOpenDialog(win!, {
+      title: '导入手记', buttonLabel: '下一步', filters: [{ name: '随手记文件', extensions: ['ssj'] }], properties: ['openFile'],
+    });
+    if (picked.canceled || !picked.filePaths[0]) return null;
+    return exclusive(() => importNativeNote(store, picked.filePaths[0], async preview => {
+      const counts = [`${preview.images} 张图片`, `${preview.files} 个附件`, `${preview.tags} 个标签`].join(' · ');
+      const title = preview.title.length > 70 ? preview.title.slice(0, 70) + '…' : preview.title;
+      const answer = await dialog.showMessageBox(win!, {
+        type: 'question', title: '导入手记', message: `导入「${title}」？`,
+        detail: counts + '\n\n将新建一条可编辑的手记。同名手记也会保留。\n请只打开来源可信的附件。',
+        buttons: ['取消', '导入为新手记'], defaultId: 1, cancelId: 0,
+      });
+      return answer.response === 1;
+    }));
   },
   exportNotes: async (id?: string, format: NoteExportFormat = 'html') => {
     if (format !== 'docx' && format !== 'html') throw new Error('请选择 Word 或网页格式');
